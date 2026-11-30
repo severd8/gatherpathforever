@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.0
+
+- The **Routes** tab now lists **every route you've made**, not just one zone's. The Zone dropdown starts on **All zones**, with each zone's name over its routes, and a scroll bar shows up when there are more than fit. Pick a zone in the dropdown to see only that zone's routes again.
+- With All zones picked, **New route** starts on the zone you're in.
+
 ## 1.17.0
 
 The game no longer lets addons read the herb and ore dots on the minimap (since a WoW: Forever update on November 7, which hit other addons too), so the HUD can't show every node that's up. These two get as close as the game allows. Thanks to RawG for the idea.

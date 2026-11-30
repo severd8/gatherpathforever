@@ -93,7 +93,9 @@ end
 ---------------------------------------------------------------------------
 local ROW_H = 74
 local INFO_W = PAGE_W - 16 - 84 - 40 - 10   -- from under the name to Show
-local routesZone   -- the map whose routes are listed
+local ALL = "all"     -- the Zone dropdown's "All zones": every route, under its zone's name
+local HEAD_H = 24       -- a zone's name over its routes (All zones)
+local routesZone = ALL  -- the map whose routes are listed, or ALL
 
 local function RoutesZoneChoices()
     local list = GP:RouteZones()
@@ -101,20 +103,42 @@ local function RoutesZoneChoices()
     local has = false
     for _, m in ipairs(list) do if m == here then has = true end end
     if here and not has then table.insert(list, 1, here) end
+    table.insert(list, 1, ALL)
     return list
 end
 
+-- A zone that's no longer in the list (its last route deleted) goes back to All zones
 local function PickRoutesZone()
-    local list = RoutesZoneChoices()
-    for _, m in ipairs(list) do if m == routesZone then return end end
-    local here = GP:PlayerMap()
-    if here and #GP:RoutesOn(here) > 0 then routesZone = here return end
-    routesZone = GP:RouteZones()[1] or here
+    for _, m in ipairs(RoutesZoneChoices()) do if m == routesZone then return end end
+    routesZone = ALL
+end
+
+-- After saving or cancelling an edit: All zones stays on All zones (the route's in it)
+local function ShowRoutesOf(mapID)
+    if routesZone ~= ALL then routesZone = mapID end
+end
+
+-- What the Routes tab lists: { zone heading or route, ... }; All zones puts each
+-- zone's name (sorted by name) over its routes
+local function RoutesListed()
+    if routesZone ~= ALL then
+        return routesZone and GP:RoutesOn(routesZone) or {}
+    end
+    local out = {}
+    for _, m in ipairs(GP:RouteZones()) do
+        out[#out + 1] = { heading = m }
+        for _, r in ipairs(GP:RoutesOn(m)) do out[#out + 1] = r end
+    end
+    return out
 end
 
 local function BuildRoutes(p)
     T.RowLabel(p, "Zone", 0, 0)
-    local zone = T.Dropdown(p, 300, {}, function(k) return GP:MapName(k) end,
+    local zone = T.Dropdown(p, 300, {},
+        function(k)
+            if k == ALL then return ("All zones (%d route%s)"):format(#GP.db.routes, #GP.db.routes == 1 and "" or "s") end
+            return GP:MapName(k)
+        end,
         function() return routesZone end, function(k) routesZone = k; GP:RefreshConfig() end)
     zone:SetPoint("TOPLEFT", DROP_X, 0)
     zone.menuScroll = 300
@@ -122,8 +146,10 @@ local function BuildRoutes(p)
 
     local make = FlatButton(p, "New route", 110)
     make:SetPoint("TOPRIGHT", 0, 0)
-    make:SetScript("OnClick", function() GP:NewRouteInWindow(routesZone) end)
-    T.Tooltip(make, "New route", "Make a route in the zone picked here.")
+    make:SetScript("OnClick", function()
+        GP:NewRouteInWindow(routesZone == ALL and GP:PlayerMap() or routesZone)
+    end)
+    T.Tooltip(make, "New route", "Make a route in the zone picked here (in your own zone when All zones is picked).")
     refs.routesNew = make
 
     local holder = CreateFrame("Frame", nil, p)
@@ -131,10 +157,20 @@ local function BuildRoutes(p)
     holder:SetSize(PAGE_W, BODY_H - 34)
     local scroll = T.ScrollArea(holder, BODY_H - 34)
     local list = scroll.child
+    refs.routesScroll = scroll
     local empty = T.Note(p, "", 0, -44, PAGE_W)
     refs.routesEmpty = empty
-    local rows = {}
-    refs.routeRows = rows
+    local rows, heads = {}, {}
+    refs.routeRows, refs.routeHeads = rows, heads
+
+    local function Head(i)
+        if heads[i] then return heads[i] end
+        local h = Text(list, "", "GameFontNormal")
+        h:SetWidth(PAGE_W - 16)
+        h:SetJustifyH("LEFT")
+        heads[i] = h
+        return h
+    end
 
     local function Row(i)
         if rows[i] then return rows[i] end
@@ -199,13 +235,30 @@ local function BuildRoutes(p)
         PickRoutesZone()
         zone.keys = RoutesZoneChoices()
         zone:Refresh()
-        local routes = routesZone and GP:RoutesOn(routesZone) or {}
+        local listed = RoutesListed()
+        local routes, nh, y = {}, 0, 0
+        for _, item in ipairs(listed) do
+            if item.heading then
+                nh = nh + 1
+                local h = Head(nh)
+                h:ClearAllPoints()
+                h:SetPoint("TOPLEFT", 2, -y - 4)
+                h:SetText(GP:MapName(item.heading))
+                h:Show()
+                y = y + HEAD_H
+            else
+                routes[#routes + 1] = item
+                local r = Row(#routes)
+                r.route = item
+                r:ClearAllPoints()
+                r:SetPoint("TOPLEFT", 0, -y)
+                r:Show()
+                y = y + ROW_H
+            end
+        end
+        for i = nh + 1, #heads do heads[i]:Hide() end
         for i, route in ipairs(routes) do
-            local r = Row(i)
-            r.route = route
-            r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
-            r:Show()
+            local r = rows[i]
             r.swatch.route = route
             r.swatch:Paint(route.color)
             if not r.name:HasFocus() then r.name:SetText(route.name) end
@@ -230,10 +283,11 @@ local function BuildRoutes(p)
             r.edit:SetDisabled(route.working)
         end
         for i = #routes + 1, #rows do rows[i]:Hide(); rows[i].route = nil end
-        scroll:SetContent(PAGE_W - 16, math.max(1, #routes * ROW_H), true)
+        scroll:SetContent(PAGE_W - 16, math.max(1, y), true)
         if #routes == 0 then
             empty:SetText(GP:HasGatherMate()
-                and "No routes in this zone yet. Click New route to make one."
+                and (routesZone == ALL and "No routes yet. Click New route to make one."
+                    or "No routes in this zone yet. Click New route to make one.")
                 or "GatherPath needs GatherMate2, where the herb and ore nodes come from. Install it from CurseForge, then /reload.")
         else
             empty:SetText("")
@@ -391,7 +445,7 @@ local function BuildNew(p, page)
         end
         if route then
             ResetNew()
-            routesZone = route.mapID
+            ShowRoutesOf(route.mapID)
             GP:OpenConfig("routes")
         end
     end)
@@ -402,7 +456,7 @@ local function BuildNew(p, page)
     cancel:SetScript("OnClick", function()
         local route = editing
         ResetNew()
-        if route then routesZone = route.mapID end
+        if route then ShowRoutesOf(route.mapID) end
         GP:OpenConfig("routes")
     end)
     T.Tooltip(cancel, "Cancel", "Leave the route as it was.")

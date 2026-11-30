@@ -514,6 +514,56 @@ check(away and away.name == "Copper Vein", "the same name in another zone is fin
 RunJobs()
 
 ---------------------------------------------------------------------------
+STEP("Routes tab lists every route, zone by zone")
+local westNodes = { { 0.3, 0.3 }, { 0.4, 0.35 }, { 0.35, 0.45 } }
+for _, xy in ipairs(westNodes) do gm:Add(W, "Mining", 10, xy[1], xy[2]) end
+local west = GP:NewRoute({ mapID = W, kinds = { Mining = { ["Copper Vein"] = true } } })
+RunJobs()
+GP:OpenConfig("routes")
+local function ListedRoutes()
+    local list = {}
+    for _, r in ipairs(ui.routeRows) do if r:IsShown() then list[#list + 1] = r.route end end
+    return list
+end
+local function ShownHeads()
+    local list = {}
+    for _, h in ipairs(ui.routeHeads) do if h:IsShown() then list[#list + 1] = h:GetText() end end
+    return list
+end
+ui.routesZone.Choose("all")   -- (the New route test above picked Elwynn)
+check(ui.routesZone:GetText() == "All zones (3 routes)", "All zones counts every route")
+check(ui.routesZone.keys[1] == "all", "All zones is first in the dropdown")
+local listed, heads = ListedRoutes(), ShownHeads()
+check(#listed == 3 and listed[3] == west, "every route is listed, not just one zone's")
+check(#heads == 2 and heads[1] == GP:MapName(E) and heads[2] == GP:MapName(W), "under each zone's name, sorted")
+local at = ui.routeRows[3].__points[#ui.routeRows[3].__points]
+check(at[3] == -(2 * 24 + 2 * 74), "rows stack under their zone's name")
+ui.routesZone.Choose(W)
+listed = ListedRoutes()
+check(#listed == 1 and listed[1] == west and #ShownHeads() == 0, "picking a zone lists only its routes")
+ui.routesZone.Choose("all")
+check(#ListedRoutes() == 3)
+check(not ui.routesScroll.bar:IsShown(), "no scroll bar while they all fit")
+local extra = {}
+for i = 1, 6 do
+    extra[i] = GP:NewRoute({ mapID = W, kinds = { Mining = { ["Copper Vein"] = true } }, name = "Extra " .. i })
+    RunJobs()
+end
+GP:RefreshConfig()
+check(#ListedRoutes() == 9 and ui.routesScroll.bar:IsShown(), "lots of routes: a scroll bar")
+for _, r in ipairs(extra) do GP:DeleteRoute(r) end
+GP:RefreshConfig()
+check(#ListedRoutes() == 3 and not ui.routesScroll.bar:IsShown(), "and it goes when they fit again")
+ui.routesZone.Choose(W)
+GP:DeleteRoute(west)
+GP:RefreshConfig()
+check(ui.routesZone.getter() == "all" and #ListedRoutes() == 2, "a zone whose last route is deleted goes back to All zones")
+for _, xy in ipairs(westNodes) do gm:Delete(W, "Mining", xy[1], xy[2]) end
+GP:OpenConfig("routes")
+ui.routesZone.Choose("all")
+check(GP:ZoneNodes(W) and #GP.db.routes == 2)
+
+---------------------------------------------------------------------------
 STEP("world map lines")
 local pin = GP.provider.pin
 WorldMapFrame:Show()
