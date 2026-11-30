@@ -537,7 +537,7 @@ local listed, heads = ListedRoutes(), ShownHeads()
 check(#listed == 3 and listed[3] == west, "every route is listed, not just one zone's")
 check(#heads == 2 and heads[1] == GP:MapName(E) and heads[2] == GP:MapName(W), "under each zone's name, sorted")
 local at = ui.routeRows[3].__points[#ui.routeRows[3].__points]
-check(at[3] == -(2 * 24 + 2 * 74), "rows stack under their zone's name")
+check(at[3] == -(2 * 24 + 2 * 96), "rows stack under their zone's name")
 ui.routesZone.Choose(W)
 listed = ListedRoutes()
 check(#listed == 1 and listed[1] == west and #ShownHeads() == 0, "picking a zone lists only its routes")
@@ -1472,12 +1472,51 @@ do
     check(not hud:IsShown(), "hidden on a flight")
     UnitOnTaxi = nil
     PLAYER.map = W
+    GP.db.hudFree = false
     GP:Changed()
-    check(not hud:IsShown(), "hidden with no route in your zone")
+    check(not hud:IsShown(), "hidden with no route in your zone (Without a route off)")
     PLAYER.map = E
     hr.shown = false
     GP:Changed()
     check(not hud:IsShown(), "hidden with the route hidden")
+    -- Without a route: every herb and ore node in the zone, no lines
+    check(GP.DEFAULTS.hudFree == true, "Without a route is on to start")
+    Click(ui.hudFree)
+    check(GP.db.hudFree == true, "the HUD tab's Without a route switch")
+    local wasYards = GP.db.hudYards
+    GP.db.hudYards = 400
+    PLAYER.x, PLAYER.y = 0.5, 0.5
+    GP:Changed()
+    check(hud:IsShown(), "shown without a route")
+    local dots = Shown(hud.dots)
+    check(#dots > 0 and #Shown(hud.pool) == 0 and #Shown(hud.arrows) == 0, "node dots, but no line or arrows")
+    local kinds = {}
+    for _, nd in ipairs(GP:HudNodes(GP:FreeRoute(E))) do kinds[nd[3]] = (kinds[nd[3]] or 0) + 1 end
+    local want = {}
+    for _, e in ipairs(GP:ZoneNodes(E)) do want[e.kind] = (want[e.kind] or 0) + e.count end
+    check(kinds["Herb Gathering"] == want["Herb Gathering"] and kinds.Mining == want.Mining and want.Mining > 0,
+        "every herb and ore node in Elwynn")
+    PLAYER.map = W
+    GP:Changed()
+    local wN = 0
+    for _, e in ipairs(GP:ZoneNodes(W)) do wN = wN + e.count end
+    check(hud:IsShown() and wN > 0 and #GP:HudNodes(GP:FreeRoute(W)) == wN, "Westfall's nodes")
+    GP.db.hudNodes = false
+    GP:Changed()
+    check(not hud:IsShown(), "nothing to show with Show nodes off")
+    GP.db.hudNodes = true
+    local wName = GP:ZoneNodes(W)[1].name
+    GP.db.skip[wName] = true
+    GP.nodeVersion = GP.nodeVersion + 1
+    check(#GP:HudNodes(GP:FreeRoute(W)) < wN, "skipped nodes left off")
+    GP.db.skip[wName] = nil
+    GP.nodeVersion = GP.nodeVersion + 1
+    PLAYER.map = E
+    GP.db.hudYards = wasYards
+    GP.db.hudFree = false
+    GP:Changed()
+    check(not hud:IsShown())
+    GP.db.hudFree = true
     hr.shown = true
     GP:Changed()
     check(hud:IsShown())
@@ -1890,6 +1929,198 @@ do
     end
     C_Minimap.GetViewRadius = oldRadius
     if not wasShown then Minimap:Hide() end
+end
+
+---------------------------------------------------------------------------
+STEP("run stats: nodes an hour, session totals, best run")
+do
+    local wasShown = {}
+    for i, r in ipairs(GP.db.routes) do wasShown[i] = r.shown; r.shown = false end
+    local sr = { id = 997, mapID = E, name = "Stats test", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true } },
+        points = { 0.40, 0.40, 0.60, 0.40, 0.60, 0.60, 0.40, 0.60 } }
+    table.insert(GP.db.routes, sr)
+    GP.session = {}
+    local t0 = FAKE_CLOCK
+    local function gather(x, y, name, at)
+        FAKE_CLOCK = at
+        PLAYER.map, PLAYER.x, PLAYER.y = E, x, y
+        return GP:MarkPicked(E, "Herb Gathering", x, y, name or "Peacebloom")
+    end
+    -- 6 nodes 2 minutes apart: 5 gaps in 10 minutes = 30 an hour
+    for i = 0, 5 do check(gather(0.40 + i * 0.03, 0.40, nil, t0 + i * 120), "gathered") end
+    local s = GP.session[sr.id]
+    check(s and s.nodes == 6 and s.run.nodes == 6, "six nodes in this run")
+    check(sr.stats.total == 6, "six picked in all")
+    check(near(GP.RunRate(s.run.nodes, s.run.last - s.run.start), 30), "30 an hour")
+    check(GP:StatsText(sr):find("This session 6 nodes in 10 min, 30 an hour now", 1, true), GP:StatsText(sr))
+    check(not sr.stats.best, "no best run while it's still going")
+    -- a node not on the route, or far from its line, doesn't count
+    check(GP:StatsRoute(E, "Herb Gathering", 0.5, 0.5, "Silverleaf") == nil, "not a node of the route")
+    check(GP:StatsRoute(E, "Mining", 0.5, 0.4, "Copper Vein") == nil, "not a kind of the route")
+    check(GP:StatsRoute(E, "Herb Gathering", 0.5, 0.95, "Peacebloom") == nil, "too far from the line")
+    check(GP:StatsRoute(E, "Herb Gathering", 0.5, 0.41, "Peacebloom") == sr, "near the line")
+    sr.shown = false
+    check(GP:StatsRoute(E, "Herb Gathering", 0.5, 0.41, "Peacebloom") == nil, "a hidden route doesn't count")
+    sr.shown = true
+    -- someone else's pick far from you isn't yours
+    PLAYER.x, PLAYER.y = 0.9, 0.9
+    check(not GP:MarkPicked(E, "Herb Gathering", 0.5, 0.4, "Peacebloom") and sr.stats.total == 6, "not gathered by you")
+    -- quiet for over 10 minutes: the run ends and is the best run
+    FAKE_CLOCK = t0 + 600 + GP.RUN_IDLE + 1
+    GP:EndIdleRuns()
+    check(s.run == nil and s.secs == 600, "run over, its 10 minutes in the session")
+    check(sr.stats.best and near(sr.stats.best.rate, 30) and sr.stats.best.nodes == 6 and sr.stats.best.secs == 600,
+        "the best run")
+    check(logHas("new best run on |cffffd100Stats test|r: 6 nodes in 10 min, 30 an hour."))
+    check(GP:StatsText(sr):find("best run 30 an hour (6 in 10 min)", 1, true), GP:StatsText(sr))
+    -- a slower run doesn't beat it; a quicker one does
+    local t1 = FAKE_CLOCK
+    for i = 0, 5 do gather(0.40, 0.40 + i * 0.03, nil, t1 + i * 180) end
+    check(GP:EndRun(sr) == nil and near(sr.stats.best.rate, 30), "slower: best stays")
+    local t2 = t1 + 3600
+    for i = 0, 6 do gather(0.60, 0.40 + i * 0.03, nil, t2 + i * 60) end
+    check(GP:EndRun(sr) == true and near(sr.stats.best.rate, 60) and sr.stats.best.nodes == 7, "quicker: new best")
+    -- too short to be a best run
+    local t3 = t2 + 3600
+    for i = 0, 5 do gather(0.60, 0.40 + i * 0.03, nil, t3 + i * 10) end
+    check(GP:EndRun(sr) == nil and near(sr.stats.best.rate, 60), "under 5 minutes: not a best run")
+    check(GP.session[sr.id].nodes == 25 and sr.stats.total == 25, "session and total add up")
+    -- a gap over 10 minutes starts a new run
+    local t4 = t3 + 3600
+    gather(0.4, 0.4, nil, t4)
+    gather(0.4, 0.43, nil, t4 + GP.RUN_IDLE + 5)
+    check(GP.session[sr.id].run.nodes == 1 and GP.session[sr.id].run.start == t4 + GP.RUN_IDLE + 5, "new run after a long gap")
+    -- leaving the zone ends it
+    PLAYER.map = W
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(GP.session[sr.id].run == nil, "left the zone: run over")
+    PLAYER.map = E
+    -- the Routes tab shows it
+    GP:OpenConfig("routes")
+    ui.routesZone.Choose(E)
+    local row
+    for _, r in ipairs(ui.routeRows) do if r.route == sr then row = r end end
+    check(row and row.info:GetText():find("best run 60 an hour", 1, true), "on the Routes tab")
+    -- saved, junk dropped
+    sr.stats.best.when = "x"
+    GP:LoadSettings()
+    check(sr.stats.total == 27 and near(sr.stats.best.rate, 60) and sr.stats.best.when == nil, "saved stats come back")
+    sr.stats = { total = "x", best = { rate = -1 } }
+    GP:LoadSettings()
+    check(sr.stats == nil, "broken stats dropped")
+    sr.stats = { total = 3 }
+    GP:ResetStats(sr)
+    check(sr.stats == nil and GP.session[sr.id] == nil and GP:StatsText(sr) == "", "reset")
+    -- /gpf stats
+    gather(0.4, 0.4, nil, t4 + 9000)
+    SlashCmdList.GATHERPATHFOREVER("stats")
+    check(logHas("|cffffd100Stats test|r: This session 1 node"), "/gpf stats lists it")
+    -- logging out ends the run (so it can be the best one)
+    for i = 1, 6 do gather(0.4 + i * 0.02, 0.4, nil, t4 + 9000 + i * 100) end
+    FireEvent("PLAYER_LOGOUT")
+    check(GP.session[sr.id].run == nil and sr.stats.best and sr.stats.best.nodes == 7, "logout: the run counts")
+
+    for i, r in ipairs(GP.db.routes) do if r == sr then table.remove(GP.db.routes, i) break end end
+    for i, r in ipairs(GP.db.routes) do if wasShown[i] ~= nil then r.shown = wasShown[i] end end
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.5
+    GP:Changed()
+end
+
+---------------------------------------------------------------------------
+STEP("favourite route per zone, Reverse")
+do
+    local keep = GP.db.routes
+    local a = { id = 901, mapID = E, name = "Fav A", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true } },
+        points = { 0.40, 0.40, 0.60, 0.40, 0.60, 0.60, 0.40, 0.60 } }
+    local b = { id = 902, mapID = E, name = "Fav B", shown = true, color = { 1, 1, 1 },
+        kinds = { Mining = { ["Copper Vein"] = true } }, points = { 0.3, 0.3, 0.7, 0.7, 0.3, 0.7 } }
+    local c = { id = 903, mapID = W, name = "West", shown = true, color = { 1, 1, 1 },
+        kinds = { Mining = { ["Copper Vein"] = true } }, points = { 0.5, 0.5, 0.6, 0.6 } }
+    GP.db.routes = { a, b, c }
+    GP.pickedZone = nil
+    PLAYER.map = W
+    GP:SetFavourite(b, true)
+    check(b.favourite and not a.favourite, "B is Elwynn's favourite")
+    check(a.shown and b.shown and c.shown, "not in Elwynn: nothing changes yet")
+    PLAYER.map = E
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(b.shown and not a.shown and c.shown, "into Elwynn: B on, A off, Westfall left alone")
+    check(logHas("showing |cffffd100Fav B|r, your favourite route in Elwynn Forest."))
+    GP:SetRouteShown(a, true)
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(a.shown, "still in Elwynn: your own switches stay")
+    MAPS[9001] = { name = "Fargodeep Mine", w = 300, h = 200, parent = E }
+    PLAYER.map = 9001
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    PLAYER.map = E
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    MAPS[9001] = nil
+    check(a.shown, "into a mine in the zone and out again: still left alone")
+    PLAYER.map = W
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    PLAYER.map = E
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(not a.shown and b.shown, "back from another zone: picked again")
+    -- only one per zone, and marking one here picks it now
+    GP:SetFavourite(a, true)
+    check(a.favourite and not b.favourite and c.favourite == nil, "one favourite per zone")
+    check(a.shown and not b.shown, "marking one in your zone shows it now")
+    GP:SetFavourite(a, false)
+    check(not a.favourite and GP:FavouriteOn(E) == nil, "no favourite: nothing happens")
+    GP:SetRouteShown(b, true)
+    PLAYER.map = W
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    PLAYER.map = E
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(a.shown and b.shown, "without a favourite both stay on")
+    -- the switch on the Routes tab
+    GP:OpenConfig("routes")
+    ui.routesZone.Choose(E)
+    local rowA, rowB
+    for _, r in ipairs(ui.routeRows) do
+        if r.route == a then rowA = r elseif r.route == b then rowB = r end
+    end
+    check(rowA and rowB and not rowA.fav:IsOn(), "a Favourite switch on each row")
+    Click(rowB.fav)
+    check(b.favourite and rowB.fav:IsOn() and not rowA.fav:IsOn(), "switched on from the row")
+    Click(rowB.fav)
+    check(not b.favourite, "and off")
+    -- saved: only true kept
+    a.favourite, b.reversed = "yes", 1
+    GP:LoadSettings()
+    check(a.favourite == nil and b.reversed == nil, "junk dropped")
+
+    -- Reverse
+    local before = { unpack(a.points) }
+    check(GP.Clockwise(a.points), "this square goes clockwise on the map")
+    check(rowA and not rowA.reverse.disabled, "Reverse is there")
+    Click(rowA.reverse)
+    check(a.reversed == true and not GP.Clockwise(a.points), "turned round")
+    check(a.points[1] == before[1] and a.points[2] == before[2], "starting from the same stop")
+    check(a.points[3] == before[7] and a.points[4] == before[8] and a.points[7] == before[3], "1, 4, 3, 2")
+    Click(rowA.reverse)
+    for i = 1, #before do check(a.points[i] == before[i], "twice: back as it was") end
+    check(a.reversed == nil)
+    c.points = { 0.5, 0.5, 0.6, 0.6 }
+    check(GP:ReverseRoute(c) == false, "two stops: nothing to turn round")
+    -- Rebuild keeps the way round
+    GP.db.routes = { a }
+    a.kinds = { ["Herb Gathering"] = { Peacebloom = true } }
+    a.sight = 0
+    GP:RebuildRoute(a)
+    RunJobs()
+    check(GP:NodeCount(a) >= 3 and GP.Clockwise(a.points), "a rebuilt loop goes clockwise")
+    Click(rowA.reverse)
+    check(not GP.Clockwise(a.points))
+    GP:RebuildRoute(a)
+    RunJobs()
+    check(a.reversed and not GP.Clockwise(a.points), "turned round, Rebuild keeps it anticlockwise")
+
+    GP.db.routes = keep
+    GP.pickedZone = nil
+    GP:Changed()
 end
 
 ---------------------------------------------------------------------------

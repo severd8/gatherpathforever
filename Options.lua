@@ -91,8 +91,8 @@ end
 ---------------------------------------------------------------------------
 -- Routes tab
 ---------------------------------------------------------------------------
-local ROW_H = 74
-local INFO_W = PAGE_W - 16 - 84 - 40 - 10   -- from under the name to Show
+local ROW_H = 96
+local INFO_W = PAGE_W - 16 - 104 - 40 - 10   -- from under the name to Show and Favourite
 local ALL = "all"     -- the Zone dropdown's "All zones": every route, under its zone's name
 local HEAD_H = 24       -- a zone's name over its routes (All zones)
 local routesZone = ALL  -- the map whose routes are listed, or ALL
@@ -184,7 +184,7 @@ local function BuildRoutes(p)
             function(b, cr, cg, cb) GP:SetRouteColor(b.route, cr, cg, cb) end,
             "Line color", "Click to pick the color of this route's line.")
         r.swatch:SetPoint("TOPLEFT", 10, -8)
-        r.name = T.EditBox(r, 230)
+        r.name = T.EditBox(r, 164)
         r.name:SetPoint("LEFT", r.swatch, "RIGHT", 8, 0)
         local function rename(self)
             if r.route and self:GetText() ~= r.route.name then GP:RenameRoute(r.route, self:GetText()) end
@@ -210,17 +210,32 @@ local function BuildRoutes(p)
         T.Disabler(r.rebuild, { r.rebuild })
         T.Tooltip(r.rebuild, "Rebuild", "Reads this route's nodes from GatherMate2 again (it may know more by now) "
             .. "and finds the shortest loop again.")
-        r.delete = FlatButton(r, "Delete", 70, 20)
-        r.delete:SetPoint("LEFT", r.rebuild, "RIGHT", 6, 0)
+        r.reverse = FlatButton(r, "Reverse", 76, 20)
+        r.reverse:SetPoint("LEFT", r.rebuild, "RIGHT", 6, 0)
+        r.reverse:SetScript("OnClick", function(self)
+            if self.disabled or not r.route then return end
+            GP:ReverseRoute(r.route)
+        end)
+        T.Disabler(r.reverse, { r.reverse })
+        T.Tooltip(r.reverse, "Reverse", "Ride this loop the other way round. The arrows and the TomTom waypoint "
+            .. "follow, and Rebuild keeps the new way round.")
+        r.delete = FlatButton(r, "Delete", 64, 20)
+        r.delete:SetPoint("LEFT", r.reverse, "RIGHT", 6, 0)
         r.info = Text(r, "", "GameFontDisableSmall")
         r.info:SetPoint("TOPLEFT", 40, -38)
         r.info:SetWidth(INFO_W)
         r.info:SetWordWrap(true)
-        r.show = T.LabeledSwitch(r, "Show", PAGE_W - 16 - 84, -40)
+        r.show = T.LabeledSwitch(r, "Show", PAGE_W - 16 - 104, -40)
         r.show:SetScript("OnClick", function(self)
             if r.route then GP:SetRouteShown(r.route, not self:IsOn()) end
         end)
         T.Tooltip(r.show, "Show", "Draw this route on the world map and the minimap.")
+        r.fav = T.LabeledSwitch(r, "Favourite", PAGE_W - 16 - 104, -66)
+        r.fav:SetScript("OnClick", function(self)
+            if r.route then GP:SetFavourite(r.route, not self:IsOn()) end
+        end)
+        T.Tooltip(r.fav, "Favourite", "When you come into this zone, show this route and hide the zone's "
+            .. "other routes. One favourite per zone; leave them all off and nothing changes on its own.")
         r.delete:SetScript("OnClick", function()
             local route = r.route
             if not route then return end
@@ -232,6 +247,7 @@ local function BuildRoutes(p)
     end
 
     AddRefresher(function()
+        GP:EndIdleRuns()
         PickRoutesZone()
         zone.keys = RoutesZoneChoices()
         zone:Refresh()
@@ -263,6 +279,7 @@ local function BuildRoutes(p)
             r.swatch:Paint(route.color)
             if not r.name:HasFocus() then r.name:SetText(route.name) end
             r.show:SetOn(route.shown)
+            r.fav:SetOn(route.favourite)
             if route.working then
                 r.info:SetText("Working out the shortest loop...")
             else
@@ -276,11 +293,14 @@ local function BuildRoutes(p)
                     .. (GP.db.speed and "" or " on foot")
                     .. (route.minutes and (" (" .. route.minutes .. " min run)") or "")
                     .. ((route.sight or 0) > 0 and ("  -  passes within " .. route.sight .. " yards") or "")
-                r.info:SetText(("%d nodes  -  %s round  -  %s%s"):format(GP:RouteNodes(route),
-                    GP.FormatYards(route.length or GP:RouteLength(route)), table.concat(kinds, ", "), line2))
+                local stats = GP:StatsText(route)
+                local line3 = "\n" .. (stats ~= "" and stats or "No nodes gathered on it yet")
+                r.info:SetText(("%d nodes  -  %s round  -  %s%s%s"):format(GP:RouteNodes(route),
+                    GP.FormatYards(route.length or GP:RouteLength(route)), table.concat(kinds, ", "), line2, line3))
             end
             r.rebuild:SetDisabled(GP:Busy())
             r.edit:SetDisabled(route.working)
+            r.reverse:SetDisabled(route.working or GP:NodeCount(route) < 3)
         end
         for i = #routes + 1, #rows do rows[i]:Hide(); rows[i].route = nil end
         scroll:SetContent(PAGE_W - 16, math.max(1, y), true)
@@ -935,6 +955,9 @@ local function BuildHud(p)
         .. "30 yards away. A node it spots is up right now and gets a white ring on the HUD. This turns on "
         .. "soft targeting for game objects at 30 yards; turning it off puts your settings back.",
         function() GP:ApplySoftTargeting() end)
+    refs.hudFree = Setting(card, "Without a route", COL2, -264, "hudFree",
+        "When no route is showing in your zone, the HUD shows every herb and ore node GatherMate2 knows there "
+        .. "(not the ones on your skip list), without a line. Needs Show nodes.")
     AddRefresher(function()
         local on = GP.db.hud
         for _, w in ipairs({ refs.hudRotate, refs.hudNodes, refs.hudCombat, refs.hudSize, refs.hudYards,
@@ -945,9 +968,11 @@ local function BuildHud(p)
         refs.hudPickedHide:SetAlpha(marks and 1 or 0.4)
         refs.hudRespawn:SetAlpha(marks and 1 or 0.4)
         refs.hudShare:SetAlpha(marks and 1 or 0.4)
+        refs.hudFree:SetAlpha(on and GP.db.hudNodes and 1 or 0.4)
     end)
     T.Note(p, "The HUD uses the minimap's line width, colors and opacity, and the arrows and line to the route "
-        .. "from the Display tab. It hides on flights, and when no route is showing in your zone. "
+        .. "from the Display tab. It hides on flights. With no route showing in your zone it shows the zone's "
+        .. "herb and ore nodes (Without a route), or hides. "
         .. "Set a key for it in Key Bindings, AddOns, GatherPath Forever. "
         .. "Restore defaults on the Display tab puts these settings back too.", 0, -316, PAGE_W)
 end

@@ -4,6 +4,12 @@
 
 - The **Routes** tab now lists **every route you've made**, not just one zone's. The Zone dropdown starts on **All zones**, with each zone's name over its routes, and a scroll bar shows up when there are more than fit. Pick a zone in the dropdown to see only that zone's routes again.
 - With All zones picked, **New route** starts on the zone you're in.
+- **Run stats** on every route. Each node you gather on a route that's showing counts for it, and the route's third line on the **Routes** tab shows how many you've picked this session, for how long, and how many an hour you're getting right now. A run ends after 10 minutes with nothing gathered on the route, or when you leave the zone.
+  - Each route keeps your **best run**: the most nodes an hour over a run of at least 5 minutes and 5 nodes. Beat it and chat tells you.
+  - **/gpf stats** lists the routes in your zone with this session's numbers and their best runs.
+- **Favourite route per zone**: switch on **Favourite** on a route on the **Routes** tab, and every time you come into that zone, that route shows and the zone's other routes hide. One favourite per zone. Going into a mine or a building and out again doesn't change what you switched yourself. Leave every Favourite off and nothing changes on its own.
+- **Reverse** button on each route: rides the loop the other way round. The arrows and the TomTom waypoint follow it, and **Rebuild** keeps the new way round.
+- **HUD without a route**: when no route is showing in your zone, the HUD now shows every herb and ore node GatherMate2 knows there, as dots round you, instead of hiding. Switch off **Without a route** on the **HUD** tab to hide it as before. Thanks to riklaunim78 for the idea.
 
 ## 1.17.0
 

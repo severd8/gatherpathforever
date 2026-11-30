@@ -147,7 +147,7 @@ function issecretvalue(v) return v == SECRET end
 function GetUnitSpeed(unit) return UNIT_SPEED, UNIT_SPEED, 7, 4.7 end
 
 C_Map = {}
-function C_Map.GetMapInfo(id) local m = MAPS[id] return m and { mapID = id, name = m.name } end
+function C_Map.GetMapInfo(id) local m = MAPS[id] return m and { mapID = id, name = m.name, parentMapID = m.parent } end
 function C_Map.GetBestMapForUnit() return PLAYER.map end
 function C_Map.GetMapWorldSize(id) local m = MAPS[id] return m and m.w or 0, m and m.h or 0 end
 function C_Map.GetPlayerMapPosition(id)

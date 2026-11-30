@@ -53,6 +53,7 @@ GP.DEFAULTS = {
     hudRespawn = 10,       -- minutes a picked node stays marked
     hudShare = true,       -- tell party and guild members with GatherPath which nodes you pick, and hear theirs
     hudSoft = false,       -- turn on the game's soft targeting to spot nodes that are up near you
+    hudFree = true,        -- with no route showing in your zone, the HUD shows every herb and ore node there
     tabooShow = true,      -- taboo areas drawn (red, hatched) on the world map
     autoAdd = true,        -- nodes GatherMate2 finds later join the routes they belong to
     minimapButton = true,
@@ -67,7 +68,7 @@ GP.DISPLAY_KEYS = {
     "worldRouteColor", "minimapRouteColor", "worldColor", "minimapColor",
     "arrows", "arrowsReverse", "joinLine", "tomtom",
     "hud", "hudRotate", "hudNodes", "hudSize", "hudYards", "hudAlpha", "hudY",
-    "hudCombat", "hudPicked", "hudPickedHide", "hudRespawn", "hudShare", "hudSoft",
+    "hudCombat", "hudPicked", "hudPickedHide", "hudRespawn", "hudShare", "hudSoft", "hudFree",
     "range", "rangeYards", "rangeAlpha", "rangeColor",
     "autoAdd", "minimapButton",
 }
@@ -185,6 +186,9 @@ function GP:LoadSettings()
             if r.shown == nil then r.shown = true end
             if not r.id then r.id = db.nextID; db.nextID = db.nextID + 1 end
             if not (type(r.minutes) == "number" and r.minutes > 0) then r.minutes, r.allNodes = nil, nil end
+            r.favourite = r.favourite == true or nil
+            r.reversed = r.reversed == true or nil
+            r.stats = GP.CleanStats(r.stats)
             r.merge = nil   -- gone in 1.3.0: "route passes within" groups nearby nodes itself
         end
     end
@@ -597,6 +601,38 @@ function GP:TimedNote(route)
     return (" A %d min run: the busiest %d of %d nodes."):format(route.minutes, route.nodes or 0, route.allNodes)
 end
 
+-- Turns a loop (flat { x1, y1, ... }) round, keeping its first stop:
+-- 1, n, n-1, ... 2
+local function ReversePoints(flat)
+    local n = floor(#flat / 2)
+    local out = { flat[1], flat[2] }
+    for i = n, 2, -1 do
+        out[#out + 1] = flat[2 * i - 1]
+        out[#out + 1] = flat[2 * i]
+    end
+    return out
+end
+GP.ReversePoints = ReversePoints
+
+-- Is a loop clockwise as seen on the map (map y runs down)?
+local function Clockwise(flat)
+    local n, sum = floor(#flat / 2), 0
+    for i = 1, n do
+        local j = i % n + 1
+        sum = sum + flat[2 * i - 1] * flat[2 * j] - flat[2 * j - 1] * flat[2 * i]
+    end
+    return sum >= 0
+end
+GP.Clockwise = Clockwise
+
+-- A newly found loop always goes clockwise round the map, or anticlockwise
+-- if the route was turned round (Reverse), so Rebuild keeps the way you ride it
+local function Orient(flat, reversed)
+    if floor(#flat / 2) < 3 then return flat end
+    if Clockwise(flat) == (reversed and true or false) then return ReversePoints(flat) end
+    return flat
+end
+
 -- Reads the route's nodes from GatherMate2 and finds the shortest loop.
 -- Runs inside a job (it pauses now and then). Returns how many nodes it read.
 local function Build(route)
@@ -624,7 +660,7 @@ local function Build(route)
         flat[#flat + 1] = Round(p[1] / w)
         flat[#flat + 1] = Round(p[2] / h)
     end
-    route.points = flat
+    route.points = Orient(flat, route.reversed)
     route.nodes = #pts
     route.taboo = #raw - #pts   -- left out: in taboo areas
     route.length = GP:RouteLength(route)
@@ -1016,7 +1052,7 @@ function GP:ListenToGatherMate()
     pcall(gm.RegisterMessage, listener, "GatherMate2NodeAdded", function(_, zone, kind, coord, name)
         local x, y = decode(coord)
         self.nodeVersion = self.nodeVersion + 1   -- the HUD's node dots
-        if x then self:MarkPicked(zone, kind, x, y) end
+        if x then self:MarkPicked(zone, kind, x, y, name) end
         if x and type(name) == "string" then self:AddNode(zone, kind, x, y, name) end
     end)
     pcall(gm.RegisterMessage, listener, "GatherMate2NodeDeleted", function(_, zone, kind, coord, name)
@@ -1801,7 +1837,7 @@ end
 -- aren't vignettes). What we do know is when you gather one: GatherMate2
 -- adds (or moves) the node where you're standing. Mark it as picked for
 -- db.hudRespawn minutes, the time it might take to come back.
-function GP:MarkPicked(mapID, kind, x, y)
+function GP:MarkPicked(mapID, kind, x, y, name)
     local db = self.db
     if not (db and type(mapID) == "number" and type(kind) == "string") then return end
     local px, py = PlayerPos(mapID)
@@ -1811,6 +1847,7 @@ function GP:MarkPicked(mapID, kind, x, y)
     if dx * dx + dy * dy > self.PICK_YARDS * self.PICK_YARDS then return end
     self:AddPicked(mapID, kind, x, y)
     self:SharePick(mapID, kind, x, y)
+    self:CountGather(mapID, kind, x, y, name)
     return true
 end
 
@@ -2047,6 +2084,22 @@ local function HudClear(f)
 end
 
 -- Why the HUD isn't showing now (nil = it can show)
+-- Without a route (since 1.18.0): a stand-in "route" with no line, whose
+-- nodes are every herb and ore node GatherMate2 knows in the zone
+GP.HUD_FREE_KINDS = { "Herb Gathering", "Mining" }
+local EVERY_NAME = setmetatable({}, { __index = function() return true end })
+function GP:FreeRoute(mapID)
+    self.freeRoutes = self.freeRoutes or {}
+    local r = self.freeRoutes[mapID]
+    if not r then
+        local kinds = {}
+        for _, k in ipairs(self.HUD_FREE_KINDS) do kinds[k] = EVERY_NAME end
+        r = { mapID = mapID, kinds = kinds, points = {}, shown = true, free = true, color = { 1, 1, 1 } }
+        self.freeRoutes[mapID] = r
+    end
+    return r
+end
+
 function GP:HudHidden()
     if not self.db.hud then return "off" end
     if not self.db.hudCombat and InCombatLockdown and InCombatLockdown() then return "combat" end
@@ -2076,11 +2129,24 @@ function GP:DrawHud(force)
         tostring(db.minimapRouteColor), mc[1], mc[2], mc[3], tostring(db.arrows), tostring(db.arrowsReverse),
         tostring(db.joinLine), self.nodeVersion, tostring(db.hudPicked), tostring(db.hudPickedHide),
         self.pickedVersion)
-    for _, route in ipairs(db.routes) do
+    local routes = db.routes
+    for _, route in ipairs(routes) do
         if route.shown and not route.working and maps[route.mapID] == nil then
             local x, y = PlayerPos(route.mapID)
             maps[route.mapID] = x and { x, y } or false
             if x then key = key .. (":%d:%.5f:%.5f"):format(route.mapID, x, y); any = true end
+        end
+    end
+    -- no route showing here: every herb and ore node in the zone, if that's on
+    if not any and db.hudFree and db.hudNodes then
+        local here = self:PlayerMap()
+        local x, y
+        if here then x, y = PlayerPos(here) end
+        if x then
+            routes = { self:FreeRoute(here) }
+            maps = { [here] = { x, y } }
+            key = key .. (":free:%d:%.5f:%.5f"):format(here, x, y)
+            any = true
         end
     end
     if not any then
@@ -2118,10 +2184,10 @@ function GP:DrawHud(force)
     local join
     f.dots:Begin(); f.pool:Begin(); f.arrows:Begin()
     local dot = self.HUD_DOT
-    for _, route in ipairs(db.routes) do
+    for _, route in ipairs(routes) do
         local at = maps[route.mapID]
         local n = self:NodeCount(route)
-        if at and route.shown and not route.working and n >= 2 then
+        if at and route.shown and not route.working and (n >= 2 or route.free) then
             local w, h = Yards(route.mapID)
             local color = self:LineColor(route, "minimap")
             if db.hudNodes then
@@ -2167,6 +2233,7 @@ function GP:DrawHud(force)
                 end
             end
             local sx, sy = Project(route.points, n, at, w, h, pxPerYard, rotate, c, s)
+            if route.free then n = 0 end   -- no line, no arrows
             for i = 1, n do
                 local j = i % n + 1
                 if not (n == 2 and i == 2) then
@@ -2179,11 +2246,11 @@ function GP:DrawHud(force)
                     end
                 end
             end
-            if db.joinLine then
+            if db.joinLine and n >= 2 then
                 local x, y, d = NearestOnLoop(sx, sy, n, 0, 0)
                 if x and (not join or d < join[3]) then join = { x, y, d, color } end
             end
-            if db.arrows then
+            if db.arrows and n >= 2 then
                 local room = inside - asize
                 for _, a in ipairs(ArrowMarks(sx, sy, n, self.ARROW_GAP.hud, db.arrowsReverse)) do
                     if a[1] * a[1] + a[2] * a[2] <= room * room then
@@ -2470,6 +2537,218 @@ function GP:ToggleTomTom()
 end
 
 ---------------------------------------------------------------------------
+-- Run stats (since 1.18.0): nodes you gather on a route are counted. A run
+-- is gathering on one route with no gap longer than RUN_IDLE; its rate is
+-- nodes an hour. Saved per route: all-time total and the best run.
+-- This session's totals are kept in memory only (GP.session).
+---------------------------------------------------------------------------
+GP.RUN_IDLE = 600         -- seconds with nothing gathered on the route: the run is over
+GP.RUN_MIN_SECS = 300     -- a run shorter than this can't be the best run
+GP.RUN_MIN_NODES = 5      -- nor one with fewer nodes
+GP.STATS_YARDS = 100      -- a node this far past "passes within" from the line still counts for the route
+GP.session = {}           -- { [route id] = { nodes, secs, run = { start, last, nodes } } }
+
+-- Saved stats as they should be: { total = n, best = { rate, nodes, secs, when } } (or nil)
+function GP.CleanStats(st)
+    if type(st) ~= "table" then return nil end
+    local out = { total = (type(st.total) == "number" and st.total >= 0) and floor(st.total) or 0 }
+    local b = st.best
+    if type(b) == "table" and type(b.rate) == "number" and type(b.nodes) == "number" and type(b.secs) == "number"
+        and b.rate > 0 and b.secs > 0 then
+        out.best = { rate = b.rate, nodes = floor(b.nodes), secs = b.secs, when = type(b.when) == "number" and b.when or nil }
+    end
+    if out.total == 0 and not out.best then return nil end
+    return out
+end
+
+-- Nodes an hour for n nodes picked over secs seconds (n - 1 gaps between them)
+function GP.RunRate(nodes, secs)
+    if not (nodes and secs) or nodes < 2 or secs <= 0 then return nil end
+    return (nodes - 1) * 3600 / secs
+end
+
+-- The route a node you just gathered belongs to: a route showing on that
+-- map with that node in it, the one whose line is nearest
+function GP:StatsRoute(mapID, kind, x, y, name)
+    local w, h = Yards(mapID)
+    local px, py = x * w, y * h
+    local best, bestD
+    for _, r in ipairs(self.db.routes) do
+        local names = r.mapID == mapID and r.shown and not r.working and r.kinds[kind]
+        if names and (name == nil or names[name]) and self:NodeCount(r) >= 2 then
+            local p, xs, ys = r.points, {}, {}
+            local n = self:NodeCount(r)
+            for i = 1, n do xs[i], ys[i] = p[2 * i - 1] * w, p[2 * i] * h end
+            local _, _, d = NearestOnLoop(xs, ys, n, px, py)
+            if d and d <= (r.sight or 0) + self.STATS_YARDS and (not bestD or d < bestD) then best, bestD = r, d end
+        end
+    end
+    return best
+end
+
+local function SessionFor(route)
+    local s = GP.session[route.id]
+    if not s then s = { nodes = 0, secs = 0 }; GP.session[route.id] = s end
+    return s
+end
+
+-- Ends the route's run: its time goes into the session, and it's the best
+-- run if it's long enough and quicker than the last best
+function GP:EndRun(route)
+    local s = self.session[route.id]
+    local run = s and s.run
+    if not run then return end
+    s.run = nil
+    local secs = run.last - run.start
+    s.secs = s.secs + secs
+    local rate = self.RunRate(run.nodes, secs)
+    if rate and run.nodes >= self.RUN_MIN_NODES and secs >= self.RUN_MIN_SECS then
+        route.stats = route.stats or { total = 0 }
+        local best = route.stats.best
+        if not best or rate > best.rate then
+            route.stats.best = { rate = rate, nodes = run.nodes, secs = secs, when = Now() }
+            Print(("new best run on |cffffd100%s|r: %d nodes in %s, %d an hour."):format(route.name, run.nodes,
+                self.FormatMinutes(secs), floor(rate + 0.5)))
+            return true
+        end
+    end
+end
+
+-- Ends runs that have gone quiet (and, with left, those on maps you're no longer on)
+function GP:EndIdleRuns(left)
+    local now = Now()
+    for _, r in ipairs(self.db.routes) do
+        local s = self.session[r.id]
+        if s and s.run and (now - s.run.last > self.RUN_IDLE or (left and not PlayerPos(r.mapID))) then self:EndRun(r) end
+    end
+end
+
+-- Counts a node you just gathered for the route it belongs to
+function GP:CountGather(mapID, kind, x, y, name)
+    local route = self:StatsRoute(mapID, kind, x, y, name)
+    if not route then return nil end
+    local now = Now()
+    local s = SessionFor(route)
+    if s.run and now - s.run.last > self.RUN_IDLE then self:EndRun(route) end
+    if not s.run then s.run = { start = now, last = now, nodes = 0 } end
+    s.run.nodes = s.run.nodes + 1
+    s.run.last = now
+    s.nodes = s.nodes + 1
+    route.stats = route.stats or { total = 0 }
+    route.stats.total = route.stats.total + 1
+    if self.RefreshConfig then self:RefreshConfig() end
+    return route
+end
+
+-- "12 min", "1 h 05 min"
+function GP.FormatMinutes(secs)
+    local mins = floor(secs / 60 + 0.5)
+    if mins < 60 then return mins .. " min" end
+    return ("%d h %02d min"):format(floor(mins / 60), mins % 60)
+end
+
+-- The route's stats in words, one line ("" if there's nothing yet)
+function GP:StatsText(route)
+    local parts = {}
+    local s = self.session[route.id]
+    if s and s.nodes > 0 then
+        local secs = s.secs + (s.run and (s.run.last - s.run.start) or 0)
+        local rate = s.run and self.RunRate(s.run.nodes, s.run.last - s.run.start)
+        local text = ("This session %d node%s"):format(s.nodes, s.nodes == 1 and "" or "s")
+        if secs >= 60 then text = text .. " in " .. self.FormatMinutes(secs) end
+        if rate and s.run.last - s.run.start >= 60 then text = text .. (", %d an hour now"):format(floor(rate + 0.5)) end
+        parts[#parts + 1] = text
+    end
+    local st = route.stats
+    if st and st.best then
+        parts[#parts + 1] = ("best run %d an hour (%d in %s)"):format(floor(st.best.rate + 0.5), st.best.nodes,
+            self.FormatMinutes(st.best.secs))
+    end
+    if st and st.total > 0 then parts[#parts + 1] = st.total .. " picked in all" end
+    local text = table.concat(parts, "  -  ")
+    return (text:gsub("^%l", string.upper))
+end
+
+-- Clears a route's stats (saved and this session's)
+function GP:ResetStats(route)
+    route.stats = nil
+    self.session[route.id] = nil
+    self:Changed()
+end
+
+-- /gpf stats: the routes in your zone (or every route with any)
+function GP:PrintStats()
+    self:EndIdleRuns()
+    local here, any = self:PlayerMap(), false
+    for _, r in ipairs(self.db.routes) do
+        local text = self:StatsText(r)
+        if text ~= "" and (r.mapID == here or not here) then
+            if not any then Print("run stats:") end
+            any = true
+            print(("  |cffffd100%s|r: %s"):format(r.name, text))
+        end
+    end
+    if not any then
+        Print("nothing gathered on a route in this zone yet. Show a route and gather along it, and each node counts.")
+    end
+end
+
+---------------------------------------------------------------------------
+-- Favourite routes and Reverse (since 1.18.0)
+---------------------------------------------------------------------------
+-- One route per zone can be its favourite: entering the zone shows it
+-- and hides the zone's other routes
+function GP:SetFavourite(route, on)
+    for _, r in ipairs(self.db.routes) do
+        if r.mapID == route.mapID then r.favourite = nil end
+    end
+    route.favourite = on and true or nil
+    if on then self.pickedZone = nil; self:PickFavourite() end
+    self:Changed()
+end
+
+function GP:FavouriteOn(mapID)
+    for _, r in ipairs(self.db.routes) do
+        if r.mapID == mapID and r.favourite then return r end
+    end
+end
+
+-- On entering a zone: its favourite on, its other routes off. Only once a
+-- visit: going into a cave or building of the zone (a map inside it) and out
+-- again doesn't undo what you switched yourself.
+function GP:PickFavourite()
+    local mapID = self:PlayerMap()
+    if not mapID or mapID == self.pickedZone then return false end
+    local info = C_Map.GetMapInfo(mapID)
+    if self.pickedZone and info and info.parentMapID == self.pickedZone then return false end
+    self.pickedZone = mapID
+    local fav = self:FavouriteOn(mapID)
+    if not fav then return false end
+    local changed = false
+    for _, r in ipairs(self.db.routes) do
+        if r.mapID == mapID then
+            local want = r == fav
+            if r.shown ~= want then r.shown = want; changed = true end
+        end
+    end
+    if changed then
+        Print(("showing |cffffd100%s|r, your favourite route in %s."):format(fav.name, self:MapName(mapID)))
+        self:Changed()
+    end
+    return changed
+end
+
+-- Turns a route round: you ride its loop the other way (its arrows and the
+-- TomTom waypoint follow). Rebuild keeps the new way round.
+function GP:ReverseRoute(route)
+    if route.working or self:NodeCount(route) < 3 then return false end
+    route.points = ReversePoints(route.points)
+    route.reversed = not route.reversed or nil
+    self:Changed()
+    return true
+end
+
+---------------------------------------------------------------------------
 -- Redraw everything after a change
 ---------------------------------------------------------------------------
 function GP:Changed()
@@ -2567,6 +2846,7 @@ local function Help()
     print("  |cffffd100/gpf show|r, |cffffd100/gpf hide|r  show or hide all the lines")
     print("  |cffffd100/gpf skipped|r  the nodes on your skip list")
     print("  |cffffd100/gpf tomtom|r  turn the TomTom waypoint on or off")
+    print("  |cffffd100/gpf stats|r  nodes gathered on the routes in your zone: this session and your best run")
     print("  |cffffd100/gpf combine|r  combine GatherMate2 nodes saved more than once in the same place")
     print("  |cffffd100/gpf hud|r  turn the HUD in the middle of the screen on or off (or set a key for it)")
 end
@@ -2592,6 +2872,8 @@ SlashCmdList.GATHERPATHFOREVER = function(msg)
         GP:ToggleHud()
     elseif cmd == "scantest" then
         GP:ScanTest()
+    elseif cmd == "stats" then
+        GP:PrintStats()
     elseif cmd == "combine" or cmd == "cleanup" then
         GP:CombineDuplicates()
     elseif cmd == "show" or cmd == "hide" then
@@ -2614,6 +2896,7 @@ pcall(events.RegisterEvent, events, "PLAYER_REGEN_DISABLED")   -- the HUD can hi
 pcall(events.RegisterEvent, events, "PLAYER_REGEN_ENABLED")
 pcall(events.RegisterEvent, events, "PLAYER_SOFT_INTERACT_CHANGED")   -- a node in front of you: up
 pcall(events.RegisterEvent, events, "CHAT_MSG_ADDON")                  -- party and guild picks
+pcall(events.RegisterEvent, events, "PLAYER_LOGOUT")                   -- runs under way count for the best run
 if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, GP.SHARE_PREFIX)
 end
@@ -2641,7 +2924,13 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         GP:OnShareMessage(arg1, ...)
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
         GP:DrawHud(true)
+    elseif event == "PLAYER_LOGOUT" then
+        if GP.db then for _, r in ipairs(GP.db.routes) do GP:EndRun(r) end end
     else
+        if GP.db then
+            GP:EndIdleRuns(true)   -- left the zone: its runs are over
+            GP:PickFavourite()
+        end
         GP:DrawMinimap(true)
         GP:DrawHud(true)
         if GP.RefreshConfig then GP:RefreshConfig() end
