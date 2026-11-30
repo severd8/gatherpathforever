@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.0
+
+- The **Routes** tab no longer has a Zone dropdown. It lists **every route** in one list, **sorted by name**, and each route's info line now starts with its zone. **New route** there starts in the zone you're in.
+- **HUD in a macro**: **/gpf hud on** and **/gpf hud off** turn the HUD on or off, and **/gpf hud** still switches it. Put any of them in a macro. Each prints one short line in chat.
+
 ## 1.18.0
 
 - The **Routes** tab now lists **every route you've made**, not just one zone's. The Zone dropdown starts on **All zones**, with each zone's name over its routes, and a scroll bar shows up when there are more than fit. Pick a zone in the dropdown to see only that zone's routes again.

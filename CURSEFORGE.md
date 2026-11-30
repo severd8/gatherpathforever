@@ -23,7 +23,7 @@ Recommended: **[GatherMate2 Data (Wowhead Classic)](https://www.curseforge.com/w
 - **Direction arrows** along the lines on both maps show which way round to ride each loop. Reverse them or turn them off on the Display tab.
 - **Line to the route** on the minimap: when you are off your route, a dashed line points from you to its nearest point, so you know where to join it.
 - **TomTom waypoint** (optional, needs **TomTom**): TomTom's arrow points to the nearest stop of your route, and when you get within 20 yards it moves on to the next stop round the loop, so you can follow the arrow instead of the line. Switch it on with **TomTom waypoint** on the Display tab, or `/gpf tomtom`.
-- **HUD in the middle of the screen** (off to start): a see-through round map round your character with your route, its arrows and your herb and ore nodes as dots. It turns with you, so the line ahead of you is the way to go, and you can keep your eyes on the game instead of the minimap. Set its size, zoom, opacity and height on the HUD tab, type `/gpf hud`, or set a key for it in Key Bindings (AddOns). Nodes you or your party and guild have just picked show as empty rings until they could have grown back, and with Spot nodes near me, a node the game's soft targeting spots in front of you (up to 30 yards) gets a white ring: it's up right now. It stays up in combat (or switch off Show in combat) and hides on flights. With no route showing in your zone, it shows every herb and ore node GatherMate2 knows there (switch off **Without a route** to hide it instead).
+- **HUD in the middle of the screen** (off to start): a see-through round map round your character with your route, its arrows and your herb and ore nodes as dots. It turns with you, so the line ahead of you is the way to go, and you can keep your eyes on the game instead of the minimap. Set its size, zoom, opacity and height on the HUD tab, type `/gpf hud` (or `/gpf hud on` / `/gpf hud off` in a macro), or set a key for it in Key Bindings (AddOns). Nodes you or your party and guild have just picked show as empty rings until they could have grown back, and with Spot nodes near me, a node the game's soft targeting spots in front of you (up to 30 yards) gets a white ring: it's up right now. It stays up in combat (or switch off Show in combat) and hides on flights. With no route showing in your zone, it shows every herb and ore node GatherMate2 knows there (switch off **Without a route** to hide it instead).
 - **Time for a lap**: each route shows about how long one lap takes at your mount's speed (remembered from the last time you rode).
 - **Run stats**: every node you gather on a route counts. Each route shows this session's nodes and nodes an hour, and keeps your **best run** (most nodes an hour over 5 minutes or more). `/gpf stats` lists them.
 - **Favourite route per zone**: mark one route as a zone's **Favourite**, and coming into that zone shows it and hides the zone's other routes. Leave them all off and nothing changes on its own.
@@ -39,7 +39,7 @@ Install it with the CurseForge app, or download the file and unzip it into your 
 ## Using it
 
 1. **Open GatherPath**: type `/gpf`, or left-click the minimap button.
-2. **New route**: click **New route** on the **Routes** tab to start in the zone shown there, or pick the zone (or click **My zone**). Switch on the nodes you want, or click **Select all** beside a kind (herbs, ore, treasure). The number beside each is how many GatherMate2 knows there.
+2. **New route**: click **New route** on the **Routes** tab to start in the zone you're in, or pick the zone (or click **My zone**). Switch on the nodes you want, or click **Select all** beside a kind (herbs, ore, treasure). The number beside each is how many GatherMate2 knows there.
 3. The name starts with the zone ("The Barrens - "). Type the rest, or leave it to have it made from what you picked. Click **Make route**.
 4. The route shows on the **Routes** tab and on your maps. Follow the line.
 
@@ -57,7 +57,7 @@ Install it with the CurseForge app, or download the file and unzip it into your 
 
 | Tab | What's there |
 |---|---|
-| **Routes** | The routes in a zone: color, name (click to rename), Edit, Rebuild, Reverse, Delete, nodes, length in yards, time for a lap, run stats, show, favourite |
+| **Routes** | Every route, sorted by name: color, name (click to rename), Edit, Rebuild, Reverse, Delete, zone, nodes, length in yards, time for a lap, run stats, show, favourite |
 | **New route** | Zone, the nodes GatherMate2 knows there (with Select all for each kind; right-click one to skip it), name, route passes within, lap time, Make route. Starts blank each time; Edit fills it in from a route |
 | **Taboo areas** | Zone, Draw a taboo area, show them on the world map (red, hatched), and each area in the zone with its size, Show and Delete |
 | **Display** | Lines on the world map and the minimap: width, opacity, and each route's own color or one you pick, for each map; direction arrows (on or off, reversed), line to the route, TomTom waypoint; the range circle (on or off, color, radius, opacity); add new nodes to routes, minimap button; Restore defaults puts them all back; Combine duplicate nodes (GatherMate2 nodes saved twice in one place) |
@@ -72,7 +72,7 @@ Install it with the CurseForge app, or download the file and unzip it into your 
 | `/gpf hide`, `/gpf show` | Hide or show every line |
 | `/gpf skipped` | List the nodes on your skip list |
 | `/gpf tomtom` | Turn the TomTom waypoint on or off |
-| `/gpf hud` | Turn the HUD in the middle of the screen on or off |
+| `/gpf hud` | Turn the HUD in the middle of the screen on or off (`/gpf hud on` and `/gpf hud off` set it; all work in a macro) |
 | `/gpf stats` | Nodes gathered on the routes in your zone: this session and your best run |
 | `/gpf combine` | Combine GatherMate2 nodes saved more than once in the same place |
 | `/gpf scantest` | Test whether GatherPath can read the herb and ore dots on your minimap |

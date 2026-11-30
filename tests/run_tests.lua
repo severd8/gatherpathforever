@@ -410,9 +410,9 @@ GP.config:Hide()
 GP.config:Show()
 check(ui.newZone.getter() == nil, "and showing it again on New route")
 GP:OpenConfig("routes")
-ui.routesZone.Choose(E)
+check(ui.routesZone == nil, "no Zone dropdown on the Routes tab")
 Click(ui.routesNew)
-check(GP.config.currentTab == "new" and ui.newZone.getter() == E, "New route on Routes starts on the zone picked there")
+check(GP.config.currentTab == "new" and ui.newZone.getter() == E, "New route on Routes starts on your zone")
 check(not SwitchFor("Peacebloom"):IsOn() and ui.newName:GetText() == "Elwynn Forest - " and ui.sightSlider:GetValue() == 185,
     "the rest blank, the name started with the zone")
 GP.config.tabButtons.new:GetScript("OnClick")()
@@ -463,6 +463,9 @@ check(route.shown and route.color and route.mapID == E)
 local pts, tour = {}, {}
 for i = 1, 7 do pts[i] = { route.points[2 * i - 1] * 1600, route.points[2 * i] * 1066 }; tour[i] = i end
 check(near(route.length, O.Length(pts, tour), 0.01), "length in yards")
+local function RowOf(r)
+    for _, x in ipairs(ui.routeRows) do if x:IsShown() and x.route == r then return x end end
+end
 check(ui.routeRows[1]:IsShown() and ui.routeRows[1].route == route, "listed")
 check(ui.routeRows[1].info:GetText():find("7 nodes", 1, true))
 check(ui.routeRows[1].name:GetText() == route.name)
@@ -514,10 +517,10 @@ check(away and away.name == "Copper Vein", "the same name in another zone is fin
 RunJobs()
 
 ---------------------------------------------------------------------------
-STEP("Routes tab lists every route, zone by zone")
+STEP("Routes tab lists every route, by name")
 local westNodes = { { 0.3, 0.3 }, { 0.4, 0.35 }, { 0.35, 0.45 } }
 for _, xy in ipairs(westNodes) do gm:Add(W, "Mining", 10, xy[1], xy[2]) end
-local west = GP:NewRoute({ mapID = W, kinds = { Mining = { ["Copper Vein"] = true } } })
+local west = GP:NewRoute({ mapID = W, kinds = { Mining = { ["Copper Vein"] = true } }, name = "Aaa west" })
 RunJobs()
 GP:OpenConfig("routes")
 local function ListedRoutes()
@@ -525,24 +528,18 @@ local function ListedRoutes()
     for _, r in ipairs(ui.routeRows) do if r:IsShown() then list[#list + 1] = r.route end end
     return list
 end
-local function ShownHeads()
-    local list = {}
-    for _, h in ipairs(ui.routeHeads) do if h:IsShown() then list[#list + 1] = h:GetText() end end
-    return list
+local listed = ListedRoutes()
+check(#listed == 3 and listed[1] == west, "every route is listed, not just one zone's, sorted by name")
+for i = 2, #listed do
+    check(listed[i - 1].name:lower() <= listed[i].name:lower(), "in name order")
 end
-ui.routesZone.Choose("all")   -- (the New route test above picked Elwynn)
-check(ui.routesZone:GetText() == "All zones (3 routes)", "All zones counts every route")
-check(ui.routesZone.keys[1] == "all", "All zones is first in the dropdown")
-local listed, heads = ListedRoutes(), ShownHeads()
-check(#listed == 3 and listed[3] == west, "every route is listed, not just one zone's")
-check(#heads == 2 and heads[1] == GP:MapName(E) and heads[2] == GP:MapName(W), "under each zone's name, sorted")
+check(ui.routeRows[1].info:GetText():find("^Westfall  %-  "), "the zone is on its info line")
 local at = ui.routeRows[3].__points[#ui.routeRows[3].__points]
-check(at[3] == -(2 * 24 + 2 * 96), "rows stack under their zone's name")
-ui.routesZone.Choose(W)
+check(at[3] == -(2 * 96), "rows stack 96 apart")
+GP:RenameRoute(west, "zzz west")
 listed = ListedRoutes()
-check(#listed == 1 and listed[1] == west and #ShownHeads() == 0, "picking a zone lists only its routes")
-ui.routesZone.Choose("all")
-check(#ListedRoutes() == 3)
+check(listed[3] == west, "renaming it moves it")
+GP:RenameRoute(west, "Aaa west")
 check(not ui.routesScroll.bar:IsShown(), "no scroll bar while they all fit")
 local extra = {}
 for i = 1, 6 do
@@ -554,13 +551,11 @@ check(#ListedRoutes() == 9 and ui.routesScroll.bar:IsShown(), "lots of routes: a
 for _, r in ipairs(extra) do GP:DeleteRoute(r) end
 GP:RefreshConfig()
 check(#ListedRoutes() == 3 and not ui.routesScroll.bar:IsShown(), "and it goes when they fit again")
-ui.routesZone.Choose(W)
 GP:DeleteRoute(west)
 GP:RefreshConfig()
-check(ui.routesZone.getter() == "all" and #ListedRoutes() == 2, "a zone whose last route is deleted goes back to All zones")
+check(#ListedRoutes() == 2, "deleted")
 for _, xy in ipairs(westNodes) do gm:Delete(W, "Mining", xy[1], xy[2]) end
 GP:OpenConfig("routes")
-ui.routesZone.Choose("all")
 check(GP:ZoneNodes(W) and #GP.db.routes == 2)
 
 ---------------------------------------------------------------------------
@@ -768,11 +763,12 @@ check(GP:NodeCount(route) == 7, "the route to every node is back as it was")
 ---------------------------------------------------------------------------
 STEP("rename, hide, delete")
 GP:OpenConfig("routes")
-local row = ui.routeRows[1]
+local row = RowOf(route)
 row.name:SetFocus()
 row.name:SetText("  Elwynn herbs ")
 row.name:ClearFocus()
 check(route.name == "Elwynn herbs", "renamed (spaces trimmed)")
+row = RowOf(route)
 row.name:SetFocus()
 row.name:SetText("   ")
 row.name:ClearFocus()
@@ -784,20 +780,23 @@ check(route.name == "Elwynn herbs" and row.name:GetText() == "Elwynn herbs"
     and logHas("already a route called |cffffd100copper vein|r"), "not to another route's name")
 check(GP:RenameRoute(route, "ELWYNN HERBS") and route.name == "ELWYNN HERBS", "its own name in new case is fine")
 GP:RenameRoute(route, "Elwynn herbs")
+row = RowOf(route)
 Click(row.show)
 check(route.shown == false and not row.show:IsOn(), "hidden")
 Click(row.show)
 check(route.shown)
-Click(ui.routeRows[2].delete)
+local other
+for _, r in ipairs(GP.db.routes) do if r ~= route then other = r end end
+Click(RowOf(other).delete)
 check(GP.confirmWindow:IsShown() and #GP.db.routes == 2, "asks first")
 Click(GP.confirmWindow.yes)
 check(#GP.db.routes == 1 and GP.db.routes[1] == route, "deleted")
-check(not ui.routeRows[2]:IsShown(), "and gone from the list")
+check(RowOf(other) == nil and not ui.routeRows[2]:IsShown(), "and gone from the list")
 
 STEP("edit a route")
 GP:OpenConfig("routes")
 local color, id = route.color, route.id
-Click(ui.routeRows[1].edit)
+Click(RowOf(route).edit)
 local newPage = GP.config.pages.new
 check(GP.config.currentTab == "new" and newPage.title:GetText() == "Edit route", "Edit opens the route's options")
 check(ui.newZone.getter() == E and ui.newName:GetText() == "Elwynn herbs", "its zone and name")
@@ -815,7 +814,7 @@ GP:NewRoute({ mapID = E, kinds = { Mining = { ["Copper Vein"] = true } } })
 RunJobs()
 local copper = GP.db.routes[2]
 GP:OpenConfig("routes")
-Click(ui.routeRows[1].edit)
+Click(RowOf(route).edit)
 ui.newName:SetText("copper vein")
 Click(ui.makeButton)
 check(GP.config.currentTab == "new" and not GP:Busy() and route.name == "Elwynn herbs"
@@ -827,15 +826,15 @@ Click(SwitchFor("Silverleaf"))
 ui.sightSlider:SetValue(50)
 Click(ui.makeButton)
 check(GP:Busy() and route.working and GP.config.currentTab == "routes", "Save changes works it out again")
-check(ui.routeRows[1].edit.disabled, "no Edit while it's being worked out")
+check(RowOf(route).edit.disabled, "no Edit while it's being worked out")
 RunJobs()
 check(#GP.db.routes == 2 and route.name == "Just Peacebloom" and route.sight == 50 and route.nodes == 7
     and not route.kinds["Herb Gathering"].Silverleaf, "changed in place")
 check(route.id == id and route.color == color and GP.db.routes[1] == route, "the same route, same color")
 check(logHas("changed |cffffd100Just Peacebloom|r in Elwynn Forest: 7 nodes"), "says so in chat")
-check(not ui.routeRows[1].edit.disabled)
+check(not RowOf(route).edit.disabled)
 
-Click(ui.routeRows[1].edit)
+Click(RowOf(route).edit)
 ui.newName:SetText("")
 Click(SwitchFor("Silverleaf"))
 ui.sightSlider:SetValue(0)
@@ -859,7 +858,7 @@ check(route.points == before and route.name == "Elwynn herbs" and route.kinds["H
 check(not GP:EditRoute(route, { kinds = {} }) and logHas("pick at least one"), "nothing picked: no change")
 
 GP:OpenConfig("routes")
-Click(ui.routeRows[2].edit)
+Click(RowOf(copper).edit)
 GP:DeleteRoute(copper)
 check(ui.newZone.getter() == nil and newPage.title:GetText() == "New route", "the route deleted meanwhile: blank")
 GP:OpenConfig("routes")
@@ -1287,6 +1286,14 @@ do
     PLAYER.x, PLAYER.y = 0.4, 0.4
     SlashCmdList.GATHERPATHFOREVER("hud")
     check(GP.db.hud == true and logHas("HUD on"), "/gpf hud turns it on")
+    SlashCmdList.GATHERPATHFOREVER("hud on")
+    check(GP.db.hud == true, "/gpf hud on leaves it on")
+    SlashCmdList.GATHERPATHFOREVER("HUD Off")
+    check(GP.db.hud == false and logHas("HUD off."), "/gpf hud off turns it off")
+    SlashCmdList.GATHERPATHFOREVER("hud off")
+    check(GP.db.hud == false, "and leaves it off")
+    SlashCmdList.GATHERPATHFOREVER("hud on")
+    check(GP.db.hud == true, "/gpf hud on turns it on")
     local hud = GP.hud
     check(hud and hud:IsShown(), "shown with a route in your zone")
     check(hud.__parent == UIParent, "on UIParent, not a Blizzard frame")
@@ -1998,7 +2005,6 @@ do
     PLAYER.map = E
     -- the Routes tab shows it
     GP:OpenConfig("routes")
-    ui.routesZone.Choose(E)
     local row
     for _, r in ipairs(ui.routeRows) do if r.route == sr then row = r end end
     check(row and row.info:GetText():find("best run 60 an hour", 1, true), "on the Routes tab")
@@ -2077,7 +2083,6 @@ do
     check(a.shown and b.shown, "without a favourite both stay on")
     -- the switch on the Routes tab
     GP:OpenConfig("routes")
-    ui.routesZone.Choose(E)
     local rowA, rowB
     for _, r in ipairs(ui.routeRows) do
         if r.route == a then rowA = r elseif r.route == b then rowB = r end

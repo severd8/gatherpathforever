@@ -2276,8 +2276,10 @@ function GP:DrawHud(force)
     f.me:Done()
 end
 
-function GP:ToggleHud(fromKey)
-    self.db.hud = not self.db.hud
+-- on: true/false to set it, nil to switch it the other way
+function GP:ToggleHud(fromKey, on)
+    if on == nil then on = not self.db.hud end
+    self.db.hud = on and true or false
     if fromKey then
         Print(self.db.hud and "HUD on." or "HUD off.")
     else
@@ -2848,7 +2850,8 @@ local function Help()
     print("  |cffffd100/gpf tomtom|r  turn the TomTom waypoint on or off")
     print("  |cffffd100/gpf stats|r  nodes gathered on the routes in your zone: this session and your best run")
     print("  |cffffd100/gpf combine|r  combine GatherMate2 nodes saved more than once in the same place")
-    print("  |cffffd100/gpf hud|r  turn the HUD in the middle of the screen on or off (or set a key for it)")
+    print("  |cffffd100/gpf hud|r  turn the HUD in the middle of the screen on or off (|cffffd100/gpf hud on|r, "
+        .. "|cffffd100/gpf hud off|r set it; all three work in a macro, or set a key for it)")
 end
 
 SLASH_GATHERPATHFOREVER1 = "/gpf"
@@ -2869,7 +2872,15 @@ SlashCmdList.GATHERPATHFOREVER = function(msg)
     elseif cmd == "tomtom" or cmd == "waypoint" then
         GP:ToggleTomTom()
     elseif cmd == "hud" then
-        GP:ToggleHud()
+        -- "/gpf hud" switches it; "/gpf hud on" and "/gpf hud off" set it (for macros)
+        local arg = (msg or ""):lower():match("^%s*%S+%s+(%S+)")
+        if arg == "on" or arg == "show" then
+            GP:ToggleHud(true, true)
+        elseif arg == "off" or arg == "hide" then
+            GP:ToggleHud(true, false)
+        else
+            GP:ToggleHud(true)
+        end
     elseif cmd == "scantest" then
         GP:ScanTest()
     elseif cmd == "stats" then
