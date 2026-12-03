@@ -819,8 +819,10 @@ local function BuildDisplay(p)
     Setting(card2, "Minimap button", COL2, -30, "minimapButton",
         "The GatherPath button on the minimap: left-click opens this window, right-click shows or hides the lines.",
         function() GP:UpdateMinimapButton() end)
-    T.Note(card2, "Right-click the minimap button (or type /gpf hide, /gpf show) to hide every line for a while.",
-        12, -56, PAGE_W - 24)
+    refs.smartStart = Setting(card2, "Smart start", 12, -54, "smartStart",
+        "When you come near a route, it starts at the stop you'll reach first and goes the way you're facing "
+        .. "(facing across it: toward the closer stop). The arrows and the TomTom waypoint follow. "
+        .. "Type /gpf start to do it again from where you are.")
 
     local restore = FlatButton(p, "Restore defaults", 150, 22)
     restore:SetPoint("TOPLEFT", 0, -506)

@@ -2129,6 +2129,232 @@ do
 end
 
 ---------------------------------------------------------------------------
+STEP("smart start: first stop and way round")
+do
+    local keep = GP.db.routes
+    local SQ = { 0.40, 0.40, 0.60, 0.40, 0.60, 0.60, 0.40, 0.60 }
+    local r = { id = 801, mapID = E, name = "Start test", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true } }, points = { unpack(SQ) } }
+    GP.db.routes = { r }
+    local function same(want, msg)
+        for i = 1, #want do check(r.points[i] == want[i], (msg or "points") .. " at " .. i .. ": " .. table.concat(r.points, ",")) end
+    end
+    local function startAt(x, y, facing)
+        r.points = { unpack(SQ) }
+        r.reversed = nil
+        PLAYER.map, PLAYER.x, PLAYER.y = E, x, y
+        FACING = facing
+        return GP:SmartStart(r)
+    end
+    GP.db.arrowsReverse = false
+    -- on the top leg (stop 1 -> 2 runs east), facing west: start at stop 1, ride 1, 4, 3, 2
+    local d, turned = startAt(0.45, 0.41, math.pi / 2)
+    same({ 0.40, 0.40, 0.40, 0.60, 0.60, 0.60, 0.60, 0.40 }, "facing west")
+    check(r.reversed == true and turned and near(d, 0.05 * 1600, 12), "turned round, about 80 yards to go")
+    -- facing east: start at stop 2, ride 2, 3, 4, 1
+    d, turned = startAt(0.45, 0.41, -math.pi / 2)
+    same({ 0.60, 0.40, 0.60, 0.60, 0.40, 0.60, 0.40, 0.40 }, "facing east")
+    check(r.reversed == nil and not turned, "clockwise as before")
+    -- facing across the line (north): toward the closer end
+    startAt(0.45, 0.41, 0)
+    check(r.points[1] == 0.40 and r.points[2] == 0.40, "closer to stop 1")
+    startAt(0.57, 0.41, 0)
+    check(r.points[1] == 0.60 and r.points[2] == 0.40 and r.points[3] == 0.60 and r.points[4] == 0.60, "closer to stop 2")
+    -- facing unknown (secret or missing): closer end too
+    local gpf = GetPlayerFacing
+    GetPlayerFacing = function() return SECRET end
+    startAt(0.57, 0.41, 0)
+    check(r.points[1] == 0.60 and r.points[2] == 0.40, "secret facing")
+    GetPlayerFacing = gpf
+    -- arrows turned round: the stored order is the other way, so the arrows still go east
+    GP.db.arrowsReverse = true
+    startAt(0.45, 0.41, -math.pi / 2)
+    same({ 0.60, 0.40, 0.40, 0.40, 0.40, 0.60, 0.60, 0.60 }, "arrows reversed")
+    check(GP.NextStop(4, 1, true) == 4 and r.points[7] == 0.60 and r.points[8] == 0.60, "next stop by the arrows is stop 3")
+    GP.db.arrowsReverse = false
+    -- Rebuild keeps the way round it was given
+    startAt(0.45, 0.41, math.pi / 2)
+    check(r.reversed and not GP.Clockwise(r.points), "anticlockwise saved")
+    -- not on its map, or too few stops
+    PLAYER.map = W
+    check(GP:SmartStart(r) == nil, "not on its map")
+    PLAYER.map = E
+    local tri = { id = 802, mapID = E, name = "Two", shown = true, color = { 1, 1, 1 }, kinds = {}, points = { 0.4, 0.4, 0.6, 0.6 } }
+    check(GP:SmartStart(tri) == nil, "two stops")
+
+    -- by itself: once you come near, once a zone visit
+    GP.db.smartStart = true
+    GP.started = {}
+    r.points = { unpack(SQ) }
+    PLAYER.x, PLAYER.y, FACING = 0.5, 0.95, -math.pi / 2
+    GP:AutoStart()
+    check(not GP.started[r.id] and r.points[1] == 0.40 and r.points[3] == 0.60, "far from it: nothing yet")
+    PLAYER.x, PLAYER.y = 0.45, 0.42
+    GP:AutoStart()
+    check(GP.started[r.id] and r.points[1] == 0.60 and r.points[2] == 0.40, "near it: starts at stop 2 heading east")
+    FACING = math.pi / 2
+    GP:AutoStart()
+    check(r.points[1] == 0.60 and r.points[2] == 0.40, "only once")
+    GP:SetRouteShown(r, false)
+    GP:SetRouteShown(r, true)
+    check(not GP.started[r.id], "showing it again starts it again")
+    GP:AutoStart()
+    check(r.points[1] == 0.40 and r.points[2] == 0.40, "facing west now: stop 1")
+    -- a mine inside the zone doesn't count as leaving it; another zone does
+    GP.startZone = nil
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(GP.startZone == E)
+    GP.started[r.id] = true
+    MAPS[9002] = { name = "Jasperlode Mine", w = 300, h = 200, parent = E }
+    PLAYER.map = 9002
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(GP.started[r.id], "into a mine: still started")
+    PLAYER.map = W
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(not GP.started[r.id], "another zone: starts again next time")
+    MAPS[9002] = nil
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.45, 0.42
+    -- off: nothing by itself
+    GP.db.smartStart = false
+    GP.started = {}
+    GP:AutoStart()
+    check(not GP.started[r.id], "Smart start off")
+    -- the switch on the Display tab
+    GP:OpenConfig("display")
+    check(ui.smartStart and not ui.smartStart:IsOn(), "a switch on the Display tab")
+    Click(ui.smartStart)
+    check(GP.db.smartStart == true, "switched on")
+    check(GP.DEFAULTS.smartStart == true, "on to start")
+    -- /gpf start
+    FACING = -math.pi / 2
+    SlashCmdList.GATHERPATHFOREVER("start")
+    check(r.points[1] == 0.60 and r.points[2] == 0.40 and logHas("|cffffd100Start test|r starts at the stop"), "/gpf start")
+    GP.db.routes = {}
+    SlashCmdList.GATHERPATHFOREVER("start")
+    check(logHas("no route with 3 or more stops is showing where you are."), "/gpf start with no route")
+
+    GP.db.routes = keep
+    GP.started = {}
+    FACING = 0
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.5
+    GP:Changed()
+end
+
+---------------------------------------------------------------------------
+STEP("gold an hour from a price addon")
+do
+    -- reading loot lines
+    local LINK = "|cffffffff|Hitem:765::::::::|h[Silverleaf]|h|r"
+    local id, n = GP.ParseLoot("You receive loot: " .. LINK .. "x3.")
+    check(id == 765 and n == 3, "three Silverleaf")
+    id, n = GP.ParseLoot("You receive loot: " .. LINK .. ".")
+    check(id == 765 and n == 1, "one Silverleaf")
+    check(GP.ParseLoot("Friend receives loot: " .. LINK .. ".") == nil, "someone else's loot")
+    check(GP.ParseLoot(SECRET) == nil and GP.ParseLoot(nil) == nil, "secret or missing")
+    -- money in words
+    check(GP.FormatGold(8) == "8c" and GP.FormatGold(4550) == "46s" and GP.FormatGold(15000) == "1g 50s"
+        and GP.FormatGold(10000) == "1g" and GP.FormatGold(123456) == "12g" and GP.FormatGold(12345678) == "1,235g"
+        and GP.FormatGold(99999) == "10g", "FormatGold")
+
+    local keep = GP.db.routes
+    local r = { id = 811, mapID = E, name = "Gold test", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Silverleaf = true } },
+        points = { 0.40, 0.40, 0.60, 0.40, 0.60, 0.60, 0.40, 0.60 } }
+    GP.db.routes = { r }
+    GP.session, GP.lastGather, GP.recentLoot = {}, nil, {}
+    local t0 = FAKE_CLOCK + 100000
+    local function gather(i, at)
+        FAKE_CLOCK = at
+        PLAYER.map, PLAYER.x, PLAYER.y = E, 0.40 + i * 0.03, 0.40
+        return GP:MarkPicked(E, "Herb Gathering", PLAYER.x, PLAYER.y, "Silverleaf")
+    end
+    local function loot(count, at, item)
+        FAKE_CLOCK = at
+        FireEvent("CHAT_MSG_LOOT", "You receive loot: |cffffffff|Hitem:" .. (item or 765) .. "::::::::|h[X]|h|r"
+            .. (count > 1 and ("x" .. count) or "") .. ".", "Me")
+    end
+    -- no price addon: no gold
+    check(GP:PriceSource() == nil, "none installed")
+    gather(0, t0); loot(2, t0 + 1)
+    check(GP.session[r.id] and not GP.session[r.id].copper, "no copper without prices")
+    check(not GP:StatsText(r):find("%dg"), GP:StatsText(r))
+    SlashCmdList.GATHERPATHFOREVER("stats")
+    check(logHas("install a price addon"), "/gpf stats says how to get gold")
+    GP.session = {}
+
+    -- auxForever
+    AuxForeverAPI = {
+        IsReady = function() return true end,
+        GetUsualPrice = function(item) if item == 765 then return 2500, 1 end end,
+        GetLatestPrice = function(item) if item == 2447 then return 900, 0 end end,
+    }
+    check(GP:PriceSource().name == "auxForever", "found auxForever")
+    local p, src = GP:ItemPrice(765)
+    check(p == 2500 and src == "auxForever", "usual price")
+    check(GP:ItemPrice(2447) == 900, "latest price when there's no usual one")
+    -- loot right after the node, and just before it
+    for i = 0, 5 do
+        local at = t0 + 1000 + i * 120
+        if i % 2 == 0 then gather(i, at); loot(1, at + 2) else loot(1, at - 2); gather(i, at) end
+    end
+    local s = GP.session[r.id]
+    check(s.nodes == 6 and s.copper == 15000 and s.run.copper == 15000, "six Silverleaf at 25s: " .. tostring(s.copper))
+    -- loot long after the last node doesn't count
+    loot(4, FAKE_CLOCK + 30)
+    check(s.copper == 15000, "loot 30 seconds later isn't from the node")
+    -- and neither do things that aren't herbs, ore or gems
+    GetItemInfoInstant = function(item) return item, "Weapon", "Sword", "", 0, item == 999 and 2 or 7, 0 end
+    AuxForeverAPI.GetUsualPrice = function(item) return 2500 end
+    gather(0, t0 + 1000 + 720); loot(1, FAKE_CLOCK + 1, 999)
+    check(s.copper == 15000, "a sword isn't gathered")
+    loot(1, FAKE_CLOCK, 765)
+    check(s.copper == 17500, "a herb is")
+    GetItemInfoInstant = nil
+    -- not ready yet: no price
+    AuxForeverAPI.IsReady = function() return false end
+    check(GP:ItemPrice(765) == nil, "aux not ready")
+    AuxForeverAPI.IsReady = function() return true end
+
+    -- the stats line: 7 nodes over 12 minutes is 30 an hour; 2,500 copper a node is 75,000 an hour
+    local text = GP:StatsText(r)
+    check(text:find("This session 7 nodes (1g 75s) in 12 min, 30 an hour now, 7g 50s an hour", 1, true), text)
+    -- the best run keeps its gold
+    FAKE_CLOCK = FAKE_CLOCK + GP.RUN_IDLE + 1
+    GP:EndIdleRuns()
+    check(r.stats.best and r.stats.best.copper == 17500, "best run's copper")
+    check(GP:StatsText(r):find("best run 30 an hour (7 in 12 min, 7g 50s an hour)", 1, true), GP:StatsText(r))
+    GP:LoadSettings()
+    check(r.stats.best.copper == 17500, "saved")
+    r.stats.best.copper = "lots"
+    GP:LoadSettings()
+    check(r.stats.best and r.stats.best.copper == nil, "junk copper dropped, best kept")
+    SlashCmdList.GATHERPATHFOREVER("stats")
+    check(logHas("Gold is what you looted, at |cffffd100auxForever|r prices."), "/gpf stats names the price addon")
+
+    -- other price addons, in turn
+    AuxForeverAPI.GetUsualPrice = function() return nil end
+    AuxForeverAPI.GetLatestPrice = function() return nil end
+    Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function(caller, item)
+        check(caller == "GatherPath Forever"); return item == 765 and 3100 or nil end } } }
+    p, src = GP:ItemPrice(765)
+    check(p == 3100 and src == "Auctionator", "aux doesn't know it: Auctionator does")
+    TSM_API = { GetCustomPriceValue = function(str, item) if str == "DBMarket" and item == "i:2770" then return 777 end end }
+    p, src = GP:ItemPrice(2770)
+    check(p == 777 and src == "TradeSkillMaster", "TSM")
+    -- one that errors or gives secrets is passed over
+    Auctionator.API.v1.GetAuctionPriceByItemID = function() error("broken") end
+    TSM_API.GetCustomPriceValue = function() return SECRET end
+    check(GP:ItemPrice(765) == nil, "errors and secrets: no price")
+    AuxForeverAPI, Auctionator, TSM_API = nil, nil, nil
+    check(GP:PriceSource() == nil)
+
+    GP.db.routes = keep
+    GP.session, GP.lastGather, GP.recentLoot = {}, nil, {}
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.5
+    GP:Changed()
+end
+
+---------------------------------------------------------------------------
 STEP("saved routes come back, and junk is dropped")
 local saved = GatherPathForeverDB
 saved.routes[#saved.routes + 1] = "junk"

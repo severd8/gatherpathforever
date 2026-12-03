@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.20.0
+
+- **Smart start**: when you come near a route, it now starts at the stop you'll reach first and goes round the way you're already facing, so you never have to turn round to follow it. If you're facing across the route, it heads for the closer stop. The arrows and the TomTom waypoint follow. It happens once each time you come into the zone, show the route, or make or rebuild it. Type **/gpf start** to do it again from where you are. Switch it off with **Smart start** in the **More** card on the **Display** tab.
+- **Gold an hour** in run stats: if you use a price addon (**auxForever**, **Auctionator** or **TradeSkillMaster**), the herbs, ore and gems you loot from nodes on a route are priced with it. Each route's stats line then shows this session's gold and how much an hour you're making, and your best run keeps its gold an hour too. **/gpf stats** says which price addon it used. No price addon: nothing changes, gold just isn't shown.
+- The **Display** tab's note about hiding lines from the minimap button made room for the new switch; right-click the minimap button still hides every line.
+
 ## 1.19.0
 
 - The **Routes** tab no longer has a Zone dropdown. It lists **every route** in one list, **sorted by name**, and each route's info line now starts with its zone. **New route** there starts in the zone you're in.

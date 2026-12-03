@@ -39,6 +39,7 @@ GP.DEFAULTS = {
     arrows = true,         -- arrows along the lines show which way round to ride
     arrowsReverse = false, -- and they point the other way
     joinLine = true,       -- a dashed line on the minimap from you to the nearest point of a route
+    smartStart = true,     -- routes start at the stop you'll reach first, going the way you face
     tomtom = false,        -- a TomTom waypoint on the next stop of the route you're on (needs TomTom)
     hud = false,           -- the HUD: a see-through radar in the middle of the screen with nodes and route lines
     hudRotate = true,      -- it turns with you (up = the way you face), else north is up
@@ -66,7 +67,7 @@ GP.DEFAULTS = {
 GP.DISPLAY_KEYS = {
     "worldMap", "minimap", "worldWidth", "minimapWidth", "worldAlpha", "minimapAlpha",
     "worldRouteColor", "minimapRouteColor", "worldColor", "minimapColor",
-    "arrows", "arrowsReverse", "joinLine", "tomtom",
+    "arrows", "arrowsReverse", "joinLine", "tomtom", "smartStart",
     "hud", "hudRotate", "hudNodes", "hudSize", "hudYards", "hudAlpha", "hudY",
     "hudCombat", "hudPicked", "hudPickedHide", "hudRespawn", "hudShare", "hudSoft", "hudFree",
     "range", "rangeYards", "rangeAlpha", "rangeColor",
@@ -819,6 +820,7 @@ function GP:NewRoute(opts)
                 .. self:MapName(route.mapID) .. ", so there's no route to make.")
             return
         end
+        self.started[route.id] = nil   -- smart start from where you are
         Print(("made |cffffd100%s|r in %s: %d nodes, %s round.%s"):format(route.name, self:MapName(route.mapID),
             self:RouteNodes(route), self.FormatYards(route.length), self:TimedNote(route) .. self:TabooNote(route)))
         self:Changed()
@@ -845,6 +847,7 @@ function GP:RebuildRoute(route)
             Print("GatherMate2 has no nodes for " .. route.name .. " now, so it was left as it was.")
         else
             local after = self:RouteNodes(route)
+            self.started[route.id] = nil
             Print(("%s: %d nodes (%s), %s round.%s"):format(route.name, after,
                 after == before and "no change" or ((after > before and "+" or "") .. (after - before)),
                 self.FormatYards(route.length), self:TimedNote(route) .. self:TabooNote(route)))
@@ -889,6 +892,7 @@ function GP:EditRoute(route, opts)
             Print("GatherMate2 has " .. (read == 1 and "only one" or "no") .. " node of those kinds in "
                 .. self:MapName(mapID) .. ", so " .. route.name .. " was left as it was.")
         else
+            self.started[route.id] = nil
             Print(("changed |cffffd100%s|r in %s: %d nodes, %s round.%s"):format(route.name, self:MapName(route.mapID),
                 self:RouteNodes(route), self.FormatYards(route.length), self:TimedNote(route) .. self:TabooNote(route)))
         end
@@ -920,6 +924,7 @@ end
 
 function GP:SetRouteShown(route, on)
     route.shown = on and true or false
+    if on then self.started[route.id] = nil end   -- smart start from where you are
     self:Changed()
 end
 
@@ -1161,9 +1166,9 @@ end
 GP.ARROW_GAP = { world = 80, minimap = 40, hud = 60 }   -- pixels on screen between arrows
 
 -- The point of a loop (xs, ys, n stops; 2 stops: one leg) nearest to px, py:
--- x, y and how far away it is
+-- x, y, how far away it is, and the leg it's on (from stop leg to the next)
 local function NearestOnLoop(xs, ys, n, px, py)
-    local bx, by, best
+    local bx, by, best, leg
     local legs = n == 2 and 1 or n
     for i = 1, legs do
         local j = i % n + 1
@@ -1173,9 +1178,9 @@ local function NearestOnLoop(xs, ys, n, px, py)
         local t = len2 > 0 and max(0, min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) or 0
         local x, y = ax + dx * t, ay + dy * t
         local d = (x - px) ^ 2 + (y - py) ^ 2
-        if not best or d < best then bx, by, best = x, y, d end
+        if not best or d < best then bx, by, best, leg = x, y, d, i end
     end
-    if best then return bx, by, sqrt(best) end
+    if best then return bx, by, sqrt(best), leg end
 end
 GP.NearestOnLoop = NearestOnLoop
 
@@ -1639,6 +1644,7 @@ function GP:SetupMinimap()
         frame.tomWait = frame.tomWait - 1
         if frame.tomWait <= 0 then
             frame.tomWait = 8   -- about 4 times a second
+            self:AutoStart()
             self:UpdateWaypoint()
             self:CheckSoftTarget()
         end
@@ -2557,7 +2563,8 @@ function GP.CleanStats(st)
     local b = st.best
     if type(b) == "table" and type(b.rate) == "number" and type(b.nodes) == "number" and type(b.secs) == "number"
         and b.rate > 0 and b.secs > 0 then
-        out.best = { rate = b.rate, nodes = floor(b.nodes), secs = b.secs, when = type(b.when) == "number" and b.when or nil }
+        out.best = { rate = b.rate, nodes = floor(b.nodes), secs = b.secs, when = type(b.when) == "number" and b.when or nil,
+            copper = (type(b.copper) == "number" and b.copper > 0) and floor(b.copper) or nil }
     end
     if out.total == 0 and not out.best then return nil end
     return out
@@ -2608,7 +2615,8 @@ function GP:EndRun(route)
         route.stats = route.stats or { total = 0 }
         local best = route.stats.best
         if not best or rate > best.rate then
-            route.stats.best = { rate = rate, nodes = run.nodes, secs = secs, when = Now() }
+            route.stats.best = { rate = rate, nodes = run.nodes, secs = secs, when = Now(),
+                copper = (run.copper or 0) > 0 and run.copper or nil }
             Print(("new best run on |cffffd100%s|r: %d nodes in %s, %d an hour."):format(route.name, run.nodes,
                 self.FormatMinutes(secs), floor(rate + 0.5)))
             return true
@@ -2636,6 +2644,8 @@ function GP:CountGather(mapID, kind, x, y, name)
     s.run.nodes = s.run.nodes + 1
     s.run.last = now
     s.nodes = s.nodes + 1
+    self.lastGather = { route = route, time = now }
+    self:TakeLoot(route, now)   -- loot that came in just before the node was counted
     route.stats = route.stats or { total = 0 }
     route.stats.total = route.stats.total + 1
     if self.RefreshConfig then self:RefreshConfig() end
@@ -2657,18 +2667,186 @@ function GP:StatsText(route)
         local secs = s.secs + (s.run and (s.run.last - s.run.start) or 0)
         local rate = s.run and self.RunRate(s.run.nodes, s.run.last - s.run.start)
         local text = ("This session %d node%s"):format(s.nodes, s.nodes == 1 and "" or "s")
+        if (s.copper or 0) > 0 then text = text .. " (" .. self.FormatGold(s.copper) .. ")" end
         if secs >= 60 then text = text .. " in " .. self.FormatMinutes(secs) end
-        if rate and s.run.last - s.run.start >= 60 then text = text .. (", %d an hour now"):format(floor(rate + 0.5)) end
+        if rate and s.run.last - s.run.start >= 60 then
+            text = text .. (", %d an hour now"):format(floor(rate + 0.5))
+            local gold = self.GoldRate(s.run.copper, s.run.nodes, rate)
+            if gold then text = text .. ", " .. self.FormatGold(gold) .. " an hour" end
+        end
         parts[#parts + 1] = text
     end
     local st = route.stats
     if st and st.best then
-        parts[#parts + 1] = ("best run %d an hour (%d in %s)"):format(floor(st.best.rate + 0.5), st.best.nodes,
-            self.FormatMinutes(st.best.secs))
+        local gold = self.GoldRate(st.best.copper, st.best.nodes, st.best.rate)
+        parts[#parts + 1] = ("best run %d an hour (%d in %s%s)"):format(floor(st.best.rate + 0.5), st.best.nodes,
+            self.FormatMinutes(st.best.secs), gold and (", " .. self.FormatGold(gold) .. " an hour") or "")
     end
     if st and st.total > 0 then parts[#parts + 1] = st.total .. " picked in all" end
     local text = table.concat(parts, "  -  ")
     return (text:gsub("^%l", string.upper))
+end
+
+---------------------------------------------------------------------------
+-- Gold per hour (since 1.20.0): what you loot from a node on a route,
+-- priced by the price addon you already have (looked for at run time, in
+-- pcall; none of their code is copied). No price addon: no gold shown.
+---------------------------------------------------------------------------
+GP.LOOT_WINDOW = 5        -- seconds: loot this close to a counted node is from it
+GP.LOOT_CLASSES = { [7] = true, [3] = true }   -- Tradeskill (herbs, ore, stone, motes) and Gems
+GP.recentLoot = {}        -- loot not yet matched to a node: { { time, copper } }
+
+local function Number(v)
+    if v == nil or (issecretvalue and issecretvalue(v)) or type(v) ~= "number" or v <= 0 then return nil end
+    return v
+end
+
+-- Price addons, the first one installed that knows the item gives its price (copper each)
+GP.PRICE_SOURCES = {
+    {
+        name = "auxForever",
+        has = function()
+            local a = rawget(_G, "AuxForeverAPI")
+            return type(a) == "table" and type(a.GetUsualPrice) == "function"
+        end,
+        price = function(id)
+            local a = AuxForeverAPI
+            if type(a.IsReady) == "function" and not a.IsReady() then return nil end
+            local p = Number((a.GetUsualPrice(id)))
+            if not p and type(a.GetLatestPrice) == "function" then p = Number((a.GetLatestPrice(id))) end
+            return p
+        end,
+    },
+    {
+        name = "Auctionator",
+        has = function()
+            local a = rawget(_G, "Auctionator")
+            return type(a) == "table" and type(a.API) == "table" and type(a.API.v1) == "table"
+                and type(a.API.v1.GetAuctionPriceByItemID) == "function"
+        end,
+        price = function(id) return Number((Auctionator.API.v1.GetAuctionPriceByItemID("GatherPath Forever", id))) end,
+    },
+    {
+        name = "TradeSkillMaster",
+        has = function()
+            local a = rawget(_G, "TSM_API")
+            return type(a) == "table" and type(a.GetCustomPriceValue) == "function"
+        end,
+        price = function(id) return Number((TSM_API.GetCustomPriceValue("DBMarket", "i:" .. id))) end,
+    },
+}
+
+-- The first price addon installed (or nil)
+function GP:PriceSource()
+    for _, src in ipairs(self.PRICE_SOURCES) do
+        local ok, has = pcall(src.has)
+        if ok and has then return src end
+    end
+end
+
+-- Copper for one of an item, and the addon it came from (nil if none knows it)
+function GP:ItemPrice(id)
+    for _, src in ipairs(self.PRICE_SOURCES) do
+        local ok, has = pcall(src.has)
+        if ok and has then
+            local ok2, p = pcall(src.price, id)
+            if ok2 and p then return floor(p + 0.5), src.name end
+        end
+    end
+end
+
+-- "1,240g", "12g" (10g and more: whole gold), "7g 50s", "45s", "8c"
+function GP.FormatGold(copper)
+    copper = floor((copper or 0) + 0.5)
+    if copper >= 100000 then
+        local g = tostring(floor(copper / 10000 + 0.5)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+        return g .. "g"
+    elseif copper >= 10000 then
+        local g, sv = floor(copper / 10000), floor(copper % 10000 / 100 + 0.5)
+        if sv == 100 then g, sv = g + 1, 0 end
+        return sv > 0 and (g .. "g " .. sv .. "s") or (g .. "g")
+    elseif copper >= 100 then
+        return floor(copper / 100 + 0.5) .. "s"
+    end
+    return copper .. "c"
+end
+
+-- Copper an hour: a run's copper per node times its nodes an hour (nil without copper)
+function GP.GoldRate(copper, nodes, rate)
+    if not (copper and copper > 0 and nodes and nodes > 0 and rate) then return nil end
+    return copper / nodes * rate
+end
+
+-- Lua patterns for "You receive loot: %s." and the like, from the game's own strings
+local lootPatterns
+local function LootPatterns()
+    if lootPatterns then return lootPatterns end
+    lootPatterns = {}
+    local list = {
+        { rawget(_G, "LOOT_ITEM_SELF_MULTIPLE") or "You receive loot: %sx%d.", true },
+        { rawget(_G, "LOOT_ITEM_PUSHED_SELF_MULTIPLE") or "You receive item: %sx%d.", true },
+        { rawget(_G, "LOOT_ITEM_SELF") or "You receive loot: %s.", false },
+        { rawget(_G, "LOOT_ITEM_PUSHED_SELF") or "You receive item: %s.", false },
+    }
+    for _, e in ipairs(list) do
+        if type(e[1]) == "string" then
+            local pat = e[1]:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
+            pat = pat:gsub("%%s", "(.+)"):gsub("%%d", "(%%d+)")
+            lootPatterns[#lootPatterns + 1] = { "^" .. pat .. "$", e[2] }
+        end
+    end
+    return lootPatterns
+end
+
+-- Your own loot in a CHAT_MSG_LOOT line: item ID and how many (nil if it's someone else's)
+function GP.ParseLoot(text)
+    if type(text) ~= "string" or (issecretvalue and issecretvalue(text)) then return nil end
+    for _, e in ipairs(LootPatterns()) do
+        local link, count = text:match(e[1])
+        if link then
+            local id = tonumber(link:match("item:(%d+)"))
+            if id then return id, e[2] and tonumber(count) or 1 end
+        end
+    end
+end
+
+-- Adds copper to a route's run and session
+local function AddCopper(route, copper)
+    local s = GP.session[route.id]
+    if not (s and s.run) then return end
+    s.run.copper = (s.run.copper or 0) + copper
+    s.copper = (s.copper or 0) + copper
+end
+
+-- Loot that came in just before a node was counted goes to its route
+function GP:TakeLoot(route, now)
+    for _, l in ipairs(self.recentLoot) do
+        if now - l[1] <= self.LOOT_WINDOW then AddCopper(route, l[2]) end
+    end
+    self.recentLoot = {}
+end
+
+-- CHAT_MSG_LOOT: herbs, ore and gems you loot right after (or just before)
+-- a node on a route count, at the price addon's price
+function GP:OnLoot(text)
+    local id, count = self.ParseLoot(text)
+    if not id then return end
+    if GetItemInfoInstant then
+        local ok, _, _, _, _, _, classID = pcall(GetItemInfoInstant, id)
+        if ok and type(classID) == "number" and not self.LOOT_CLASSES[classID] then return end
+    end
+    local price = self:ItemPrice(id)
+    if not price then return end
+    local copper = price * count
+    local now, g = Now(), self.lastGather
+    if g and now - g.time <= self.LOOT_WINDOW then
+        AddCopper(g.route, copper)
+        if self.RefreshConfig then self:RefreshConfig() end
+    else
+        local list = self.recentLoot
+        for i = #list, 1, -1 do if now - list[i][1] > self.LOOT_WINDOW then table.remove(list, i) end end
+        list[#list + 1] = { now, copper }
+    end
 end
 
 -- Clears a route's stats (saved and this session's)
@@ -2692,6 +2870,12 @@ function GP:PrintStats()
     end
     if not any then
         Print("nothing gathered on a route in this zone yet. Show a route and gather along it, and each node counts.")
+    end
+    local source = self:PriceSource()
+    if source then
+        print("  Gold is what you looted, at |cffffd100" .. source.name .. "|r prices.")
+    else
+        print("  For gold an hour too, install a price addon: auxForever, Auctionator or TradeSkillMaster.")
     end
 end
 
@@ -2748,6 +2932,116 @@ function GP:ReverseRoute(route)
     route.reversed = not route.reversed or nil
     self:Changed()
     return true
+end
+
+---------------------------------------------------------------------------
+-- Smart start (since 1.20.0): when you start on a route, its first stop is
+-- the stop you'll reach first from where you are, and the loop goes the way
+-- you're facing (or, facing across it, toward the closer stop). Done once
+-- for each route as you come near it after coming into its zone, showing it,
+-- making or rebuilding it, and on /gpf start.
+---------------------------------------------------------------------------
+GP.START_CLEAR = 0.35     -- facing at least this much along the route (cosine) decides the way round
+GP.START_NEAR = 150       -- yards from a route's line where its smart start happens
+GP.started = {}           -- { [route id] = true }: smart start done this zone visit
+
+-- Which way to join a loop at leg i -> j (yards): true to ride toward j.
+-- jx, jy: the join point; facing: radians, 0 = north, anticlockwise (or nil)
+function GP.StartForward(xs, ys, i, j, jx, jy, facing)
+    local dx, dy = xs[j] - xs[i], ys[j] - ys[i]
+    local len = sqrt(dx * dx + dy * dy)
+    if facing and len > 0 then
+        -- map y runs south: facing north is (0, -1), west is (-1, 0)
+        local c = (dx * -sin(facing) + dy * -cos(facing)) / len
+        if c >= GP.START_CLEAR then return true end
+        if c <= -GP.START_CLEAR then return false end
+    end
+    -- facing across the line (or unknown): toward the closer end
+    return (xs[j] - jx) ^ 2 + (ys[j] - jy) ^ 2 <= (xs[i] - jx) ^ 2 + (ys[i] - jy) ^ 2
+end
+
+local function Facing()
+    if not GetPlayerFacing then return nil end
+    local ok, f = pcall(GetPlayerFacing)
+    if not ok or (issecretvalue and issecretvalue(f)) or type(f) ~= "number" then return nil end
+    return f
+end
+
+-- Makes the stop you'll reach first stop 1, and turns the loop the way you'd
+-- ride it. Returns the yards to that stop and whether the loop was turned
+-- round, or nil (not on its map, working, under 3 stops).
+function GP:SmartStart(route)
+    if route.working or self:NodeCount(route) < 3 then return nil end
+    local xs, ys, n, px, py = StopsInYards(route)
+    if not xs then return nil end
+    local jx, jy, _, i = NearestOnLoop(xs, ys, n, px, py)
+    local j = i % n + 1
+    local forward = self.StartForward(xs, ys, i, j, jx, jy, Facing())
+    local first = forward and j or i
+    local p, out = route.points, {}
+    for k = 0, n - 1 do
+        local s = (first - 1 + k) % n + 1
+        out[#out + 1] = p[2 * s - 1]
+        out[#out + 1] = p[2 * s]
+    end
+    -- riding backward (or forward with the arrows turned round) is the stored order turned round
+    if (not forward) ~= (self.db.arrowsReverse and true or false) then out = ReversePoints(out) end
+    local was = route.reversed and true or false
+    route.points = out
+    route.reversed = not Clockwise(out) or nil   -- so Rebuild keeps this way round
+    self.started[route.id] = true
+    if self.db.tomtom and self:HasTomTom() then SetWaypoint(self, route, 1, n) end   -- TomTom points at it
+    self:Changed()
+    return sqrt((xs[first] - px) ^ 2 + (ys[first] - py) ^ 2), was ~= (route.reversed and true or false)
+end
+
+-- Each shown route gets its smart start once, when you come within
+-- START_NEAR yards of its line (run a few times a second)
+function GP:AutoStart()
+    local db = self.db
+    if not (db and db.smartStart) then return end
+    for _, r in ipairs(db.routes) do
+        if r.shown and not r.working and not self.started[r.id] and self:NodeCount(r) >= 3 then
+            local xs, ys, n, px, py = StopsInYards(r)
+            if xs then
+                local _, _, d = NearestOnLoop(xs, ys, n, px, py)
+                if d <= self.START_NEAR then self:SmartStart(r) end
+            end
+        end
+    end
+end
+
+-- Coming into a zone: its routes start again from where you are. A map inside
+-- the zone (a mine, a building) doesn't count as leaving it.
+function GP:StartZone()
+    local mapID = self:PlayerMap()
+    if not mapID or mapID == self.startZone then return end
+    local info = C_Map.GetMapInfo(mapID)
+    if self.startZone and info and info.parentMapID == self.startZone then return end
+    self.startZone = mapID
+    self.started = {}
+end
+
+-- /gpf start: the nearest route showing here starts from where you are
+function GP:StartHere()
+    local best, bestD
+    for _, r in ipairs(self.db.routes) do
+        if r.shown and not r.working and self:NodeCount(r) >= 3 then
+            local xs, ys, n, px, py = StopsInYards(r)
+            if xs then
+                local _, _, d = NearestOnLoop(xs, ys, n, px, py)
+                if not bestD or d < bestD then best, bestD = r, d end
+            end
+        end
+    end
+    if not best then
+        Print("no route with 3 or more stops is showing where you are.")
+        return nil
+    end
+    local d = self:SmartStart(best)
+    Print(("|cffffd100%s|r starts at the stop %d yards from you, going the way you're facing."):format(best.name,
+        floor(d + 0.5)))
+    return best
 end
 
 ---------------------------------------------------------------------------
@@ -2848,7 +3142,9 @@ local function Help()
     print("  |cffffd100/gpf show|r, |cffffd100/gpf hide|r  show or hide all the lines")
     print("  |cffffd100/gpf skipped|r  the nodes on your skip list")
     print("  |cffffd100/gpf tomtom|r  turn the TomTom waypoint on or off")
-    print("  |cffffd100/gpf stats|r  nodes gathered on the routes in your zone: this session and your best run")
+    print("  |cffffd100/gpf start|r  start the route you're on from the stop ahead of you, the way you're facing")
+    print("  |cffffd100/gpf stats|r  nodes (and gold, with a price addon) gathered on the routes in your zone: "
+        .. "this session and your best run")
     print("  |cffffd100/gpf combine|r  combine GatherMate2 nodes saved more than once in the same place")
     print("  |cffffd100/gpf hud|r  turn the HUD in the middle of the screen on or off (|cffffd100/gpf hud on|r, "
         .. "|cffffd100/gpf hud off|r set it; all three work in a macro, or set a key for it)")
@@ -2885,6 +3181,8 @@ SlashCmdList.GATHERPATHFOREVER = function(msg)
         GP:ScanTest()
     elseif cmd == "stats" then
         GP:PrintStats()
+    elseif cmd == "start" then
+        GP:StartHere()
     elseif cmd == "combine" or cmd == "cleanup" then
         GP:CombineDuplicates()
     elseif cmd == "show" or cmd == "hide" then
@@ -2907,6 +3205,7 @@ pcall(events.RegisterEvent, events, "PLAYER_REGEN_DISABLED")   -- the HUD can hi
 pcall(events.RegisterEvent, events, "PLAYER_REGEN_ENABLED")
 pcall(events.RegisterEvent, events, "PLAYER_SOFT_INTERACT_CHANGED")   -- a node in front of you: up
 pcall(events.RegisterEvent, events, "CHAT_MSG_ADDON")                  -- party and guild picks
+pcall(events.RegisterEvent, events, "CHAT_MSG_LOOT")                   -- gold an hour on run stats
 pcall(events.RegisterEvent, events, "PLAYER_LOGOUT")                   -- runs under way count for the best run
 if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, GP.SHARE_PREFIX)
@@ -2933,6 +3232,8 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         GP:CheckSoftTarget()
     elseif event == "CHAT_MSG_ADDON" then
         GP:OnShareMessage(arg1, ...)
+    elseif event == "CHAT_MSG_LOOT" then
+        if GP.db then GP:OnLoot(arg1) end
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
         GP:DrawHud(true)
     elseif event == "PLAYER_LOGOUT" then
@@ -2941,6 +3242,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         if GP.db then
             GP:EndIdleRuns(true)   -- left the zone: its runs are over
             GP:PickFavourite()
+            GP:StartZone()
         end
         GP:DrawMinimap(true)
         GP:DrawHud(true)
