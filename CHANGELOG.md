@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.21.0
+
+- **Only my professions** on the HUD: with no route showing, the HUD now shows only the nodes your character can gather. A miner sees ore, a herbalist sees herbs, and someone with both (or neither) still sees both. It notices straight away when you learn or drop Herbalism or Mining. It's on to start; switch it off with **Only my professions** on the **HUD** tab to see every herb and ore node again. Routes you made still show their own nodes. Thanks to riklaunim78 for the idea.
+
 ## 1.20.0
 
 - **Smart start**: when you come near a route, it now starts at the stop you'll reach first and goes round the way you're already facing, so you never have to turn round to follow it. If you're facing across the route, it heads for the closer stop. The arrows and the TomTom waypoint follow. It happens once each time you come into the zone, show the route, or make or rebuild it. Type **/gpf start** to do it again from where you are. Switch it off with **Smart start** in the **More** card on the **Display** tab.

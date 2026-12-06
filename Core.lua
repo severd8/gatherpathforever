@@ -55,6 +55,7 @@ GP.DEFAULTS = {
     hudShare = true,       -- tell party and guild members with GatherPath which nodes you pick, and hear theirs
     hudSoft = false,       -- turn on the game's soft targeting to spot nodes that are up near you
     hudFree = true,        -- with no route showing in your zone, the HUD shows every herb and ore node there
+    hudMine = true,        -- ...only herbs if you know Herbalism, only ore if you know Mining (both or neither: both)
     tabooShow = true,      -- taboo areas drawn (red, hatched) on the world map
     autoAdd = true,        -- nodes GatherMate2 finds later join the routes they belong to
     minimapButton = true,
@@ -70,6 +71,7 @@ GP.DISPLAY_KEYS = {
     "arrows", "arrowsReverse", "joinLine", "tomtom", "smartStart",
     "hud", "hudRotate", "hudNodes", "hudSize", "hudYards", "hudAlpha", "hudY",
     "hudCombat", "hudPicked", "hudPickedHide", "hudRespawn", "hudShare", "hudSoft", "hudFree",
+    "hudMine",
     "range", "rangeYards", "rangeAlpha", "rangeColor",
     "autoAdd", "minimapButton",
 }
@@ -2094,13 +2096,63 @@ end
 -- nodes are every herb and ore node GatherMate2 knows in the zone
 GP.HUD_FREE_KINDS = { "Herb Gathering", "Mining" }
 local EVERY_NAME = setmetatable({}, { __index = function() return true end })
+
+-- Only my professions (since 1.21.0, db.hudMine): the gathering kinds this
+-- character knows, from its profession skill lines (GetProfessions +
+-- GetProfessionInfo's 7th return), else the Find Herbs / Find Minerals spells.
+-- Kept until SKILL_LINES_CHANGED or SPELLS_CHANGED clears GP.gatherKinds.
+GP.GATHER_SKILL_LINES = { [182] = "Herb Gathering", [186] = "Mining" }
+GP.GATHER_SPELLS = { [2383] = "Herb Gathering", [2580] = "Mining" }   -- Find Herbs, Find Minerals
+local function Known(id)
+    local f = C_SpellBook and C_SpellBook.IsSpellKnown or IsSpellKnown
+    if not f then return false end
+    local ok, known = pcall(function(i) return f(i) == true end, id)
+    return ok and known
+end
+function GP:GatherKinds()
+    if self.gatherKinds then return self.gatherKinds end
+    local kinds = {}
+    if GetProfessions and GetProfessionInfo then
+        local ok, p1, p2 = pcall(GetProfessions)
+        if ok then
+            for _, index in ipairs({ p1 or false, p2 or false }) do
+                if index then
+                    local ok2, line = pcall(function(i) return (select(7, GetProfessionInfo(i))) end, index)
+                    local kind = ok2 and type(line) == "number" and self.GATHER_SKILL_LINES[line]
+                    if kind then kinds[kind] = true end
+                end
+            end
+        end
+    end
+    for id, kind in pairs(self.GATHER_SPELLS) do
+        if not kinds[kind] and Known(id) then kinds[kind] = true end
+    end
+    self.gatherKinds = kinds
+    return kinds
+end
+
+-- The kinds the HUD shows without a route: both, unless Only my professions
+-- is on and you know just one of them
+function GP:FreeKinds()
+    local list = {}
+    local mine = self.db.hudMine and self:GatherKinds() or {}
+    local any = false
+    for _, k in ipairs(self.HUD_FREE_KINDS) do if mine[k] then any = true end end
+    for _, k in ipairs(self.HUD_FREE_KINDS) do
+        if not any or mine[k] then list[#list + 1] = k end
+    end
+    return list
+end
+
 function GP:FreeRoute(mapID)
     self.freeRoutes = self.freeRoutes or {}
+    local list = self:FreeKinds()
+    local sig = table.concat(list, ",")
     local r = self.freeRoutes[mapID]
-    if not r then
+    if not r or r.sig ~= sig then
         local kinds = {}
-        for _, k in ipairs(self.HUD_FREE_KINDS) do kinds[k] = EVERY_NAME end
-        r = { mapID = mapID, kinds = kinds, points = {}, shown = true, free = true, color = { 1, 1, 1 } }
+        for _, k in ipairs(list) do kinds[k] = EVERY_NAME end
+        r = { mapID = mapID, kinds = kinds, points = {}, shown = true, free = true, color = { 1, 1, 1 }, sig = sig }
         self.freeRoutes[mapID] = r
     end
     return r
@@ -2151,7 +2203,7 @@ function GP:DrawHud(force)
         if x then
             routes = { self:FreeRoute(here) }
             maps = { [here] = { x, y } }
-            key = key .. (":free:%d:%.5f:%.5f"):format(here, x, y)
+            key = key .. (":free:%d:%.5f:%.5f:%s"):format(here, x, y, routes[1].sig)
             any = true
         end
     end
@@ -3207,6 +3259,8 @@ pcall(events.RegisterEvent, events, "PLAYER_SOFT_INTERACT_CHANGED")   -- a node 
 pcall(events.RegisterEvent, events, "CHAT_MSG_ADDON")                  -- party and guild picks
 pcall(events.RegisterEvent, events, "CHAT_MSG_LOOT")                   -- gold an hour on run stats
 pcall(events.RegisterEvent, events, "PLAYER_LOGOUT")                   -- runs under way count for the best run
+pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")             -- Only my professions on the HUD
+pcall(events.RegisterEvent, events, "SPELLS_CHANGED")
 if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, GP.SHARE_PREFIX)
 end
@@ -3236,6 +3290,9 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         if GP.db then GP:OnLoot(arg1) end
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
         GP:DrawHud(true)
+    elseif event == "SKILL_LINES_CHANGED" or event == "SPELLS_CHANGED" then
+        GP.gatherKinds = nil   -- learned or dropped a profession
+        GP:DrawHud()
     elseif event == "PLAYER_LOGOUT" then
         if GP.db then for _, r in ipairs(GP.db.routes) do GP:EndRun(r) end end
     else

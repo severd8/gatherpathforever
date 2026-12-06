@@ -1527,6 +1527,64 @@ do
     hr.shown = true
     GP:Changed()
     check(hud:IsShown())
+    -- Only my professions: a miner sees only ore without a route, both with both or neither
+    do
+        GP.db.hudYards = 400
+        PLAYER.x, PLAYER.y = 0.5, 0.5
+        hr.shown = false
+        local function KindsShown()
+            local k = {}
+            for _, nd in ipairs(GP:HudNodes(GP:FreeRoute(E))) do k[nd[3]] = true end
+            return k
+        end
+        check(GP.DEFAULTS.hudMine == true, "Only my professions is on to start")
+        local k = KindsShown()
+        check(k["Herb Gathering"] and k.Mining, "no gathering profession: both")
+        local profs = { 186 }   -- skill lines: Mining
+        GetProfessions = function() return profs[1] and 1 or nil, profs[2] and 2 or nil end
+        GetProfessionInfo = function(i) return "P", 0, 1, 300, 1, 0, profs[i] end
+        GP.gatherKinds = nil
+        check(GP:GatherKinds().Mining and not GP:GatherKinds()["Herb Gathering"], "Mining read from its skill line")
+        k = KindsShown()
+        check(k.Mining and not k["Herb Gathering"], "Mining only: no herbs")
+        local ore = GP:HudNodes(GP:FreeRoute(E))[1]
+        PLAYER.x, PLAYER.y = ore[1], ore[2]   -- stand by a vein
+        GP:Changed()
+        local before = #Shown(hud.dots)
+        check(hud:IsShown() and before > 0, "the HUD shows the ore")
+        profs = { 182, 186 }
+        FireEvent("SKILL_LINES_CHANGED")
+        k = KindsShown()
+        check(k.Mining and k["Herb Gathering"], "learned Herbalism too: both")
+        check(#Shown(hud.dots) > before, "and the HUD redraws with the herbs straight away")
+        profs = { 182, 393 }   -- Herbalism and Skinning
+        FireEvent("SKILL_LINES_CHANGED")
+        k = KindsShown()
+        check(k["Herb Gathering"] and not k.Mining, "Herbalism only: no ore")
+        Click(ui.hudMine)
+        check(GP.db.hudMine == false, "the HUD tab's Only my professions switch")
+        k = KindsShown()
+        check(k["Herb Gathering"] and k.Mining, "switched off: both")
+        Click(ui.hudMine)
+        check(GP.db.hudMine == true)
+        -- no profession API: the Find Minerals spell
+        GetProfessions, GetProfessionInfo = nil, nil
+        local wasKnown = IsSpellKnown
+        IsSpellKnown = function(id) return id == 2580 end
+        FireEvent("SPELLS_CHANGED")
+        k = KindsShown()
+        check(k.Mining and not k["Herb Gathering"], "Find Minerals known: ore only")
+        -- an API that errors counts as nothing known
+        IsSpellKnown = function() error("secret") end
+        FireEvent("SPELLS_CHANGED")
+        k = KindsShown()
+        check(k.Mining and k["Herb Gathering"], "can't tell: both")
+        IsSpellKnown = wasKnown
+        GP.gatherKinds = nil
+        GP.db.hudYards = wasYards
+        hr.shown = true
+        GP:Changed()
+    end
     -- off from the tab, and /gpf hud
     Click(ui.hudSwitch)
     check(GP.db.hud == false and not hud:IsShown(), "Show the HUD off")

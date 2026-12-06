@@ -861,7 +861,7 @@ local function StepSlider(parent, text, x, y, key, suffix, step, tip)
 end
 
 local function BuildHud(p)
-    local card = Card(p, "HUD in the middle of the screen", 0, 0, PAGE_W, 306)
+    local card = Card(p, "HUD in the middle of the screen", 0, 0, PAGE_W, 336)
     refs.hudSwitch = Setting(card, "Show the HUD", 12, -30, "hud",
         "A see-through round map in the middle of the screen with your routes, their arrows and nodes round you, "
         .. "so you can keep your eyes on the game instead of the minimap. Also /gpf hud, or set a key for it in "
@@ -900,6 +900,9 @@ local function BuildHud(p)
     refs.hudFree = Setting(card, "Without a route", COL2, -264, "hudFree",
         "When no route is showing in your zone, the HUD shows every herb and ore node GatherMate2 knows there "
         .. "(not the ones on your skip list), without a line. Needs Show nodes.")
+    refs.hudMine = Setting(card, "Only my professions", COL2, -294, "hudMine",
+        "Without a route, show only herbs if this character knows Herbalism, only ore if it knows Mining. "
+        .. "Both professions, or neither: both.")
     AddRefresher(function()
         local on = GP.db.hud
         for _, w in ipairs({ refs.hudRotate, refs.hudNodes, refs.hudCombat, refs.hudSize, refs.hudYards,
@@ -911,12 +914,13 @@ local function BuildHud(p)
         refs.hudRespawn:SetAlpha(marks and 1 or 0.4)
         refs.hudShare:SetAlpha(marks and 1 or 0.4)
         refs.hudFree:SetAlpha(on and GP.db.hudNodes and 1 or 0.4)
+        refs.hudMine:SetAlpha(on and GP.db.hudNodes and GP.db.hudFree and 1 or 0.4)
     end)
     T.Note(p, "The HUD uses the minimap's line width, colors and opacity, and the arrows and line to the route "
         .. "from the Display tab. It hides on flights. With no route showing in your zone it shows the zone's "
-        .. "herb and ore nodes (Without a route), or hides. "
+        .. "herb and ore nodes (Without a route; only your own gathering profession's with Only my professions), or hides. "
         .. "Set a key for it in Key Bindings, AddOns, GatherPath Forever. "
-        .. "Restore defaults on the Display tab puts these settings back too.", 0, -316, PAGE_W)
+        .. "Restore defaults on the Display tab puts these settings back too.", 0, -346, PAGE_W)
 end
 
 ---------------------------------------------------------------------------
