@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.21.1
+
+- **Only my professions** is surer to find your gathering profession when you log in. If the game hadn't loaded your professions yet, the HUD could keep showing both herbs and ore; now it looks again a few seconds later.
+
 ## 1.21.0
 
 - **Only my professions** on the HUD: with no route showing, the HUD now shows only the nodes your character can gather. A miner sees ore, a herbalist sees herbs, and someone with both (or neither) still sees both. It notices straight away when you learn or drop Herbalism or Mining. It's on to start; switch it off with **Only my professions** on the **HUD** tab to see every herb and ore node again. Routes you made still show their own nodes. Thanks to riklaunim78 for the idea.
