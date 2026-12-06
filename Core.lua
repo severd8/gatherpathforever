@@ -2109,8 +2109,12 @@ local function Known(id)
     local ok, known = pcall(function(i) return f(i) == true end, id)
     return ok and known
 end
+GP.GATHER_RETRY = 10   -- seconds: nothing known yet (professions not loaded at login?) is asked again
 function GP:GatherKinds()
-    if self.gatherKinds then return self.gatherKinds end
+    local now = Now()
+    if self.gatherKinds and (next(self.gatherKinds) or now - (self.gatherKindsAt or 0) < self.GATHER_RETRY) then
+        return self.gatherKinds
+    end
     local kinds = {}
     if GetProfessions and GetProfessionInfo then
         local ok, p1, p2 = pcall(GetProfessions)
@@ -2127,7 +2131,7 @@ function GP:GatherKinds()
     for id, kind in pairs(self.GATHER_SPELLS) do
         if not kinds[kind] and Known(id) then kinds[kind] = true end
     end
-    self.gatherKinds = kinds
+    self.gatherKinds, self.gatherKindsAt = kinds, now
     return kinds
 end
 

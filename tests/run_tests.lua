@@ -1579,7 +1579,21 @@ do
         FireEvent("SPELLS_CHANGED")
         k = KindsShown()
         check(k.Mining and k["Herb Gathering"], "can't tell: both")
+        -- at login the professions may not be loaded yet: nothing known is asked again after a while
         IsSpellKnown = wasKnown
+        GP.gatherKinds = nil
+        check(next(GP:GatherKinds()) == nil, "nothing known yet")
+        profs = { 186 }
+        GetProfessions = function() return profs[1] and 1 or nil, profs[2] and 2 or nil end
+        GetProfessionInfo = function(i) return "P", 0, 1, 300, 1, 0, profs[i] end
+        check(next(GP:GatherKinds()) == nil, "not asked again at once")
+        FAKE_CLOCK = FAKE_CLOCK + GP.GATHER_RETRY
+        k = KindsShown()
+        check(k.Mining and not k["Herb Gathering"], "Mining found on a later look, with no event")
+        FAKE_CLOCK = FAKE_CLOCK + GP.GATHER_RETRY
+        profs = { 182 }
+        check(GP:GatherKinds().Mining, "something known: kept until an event")
+        GetProfessions, GetProfessionInfo = nil, nil
         GP.gatherKinds = nil
         GP.db.hudYards = wasYards
         hr.shown = true
