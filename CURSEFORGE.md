@@ -18,6 +18,7 @@ Recommended: **[GatherMate2 Data (Wowhead Classic)](https://www.curseforge.com/w
 - **Timed runs**: short on time? Pick a **Lap time** (5 to 60 minutes) on New route, and the route goes round the busiest part of the zone with as many of your nodes as fit in that time at your mount's speed, instead of a loop through the whole zone.
 - **Skip list** for nodes you never want, like Poor Copper Ore or Wilted Peacebloom: right-click one on the New route tab and no route uses it, in any zone.
 - **Taboo areas**: draw an area on the world map, like the mountains in Eastern Plaguelands, and your routes stay out of it. Nodes inside it are left out, and the line goes round it instead of over it.
+- **Recorded trails**: addons can't see hills, trees or walls, so a straight line can run over a mountain. Walk or ride the way you'd really go once while recording, and your routes in that zone follow your trails, only stepping off them for nodes close by.
 - **Routes that grow.** When GatherMate2 records a node you just found, it joins the routes in that zone that have its kind, where it adds the least walking. **Rebuild** reads every node again and finds the loop again.
 - **Route passes within** a distance of each node instead of right up to it (185 yards to start, up to 200): with Find Herbs or Find Minerals on you see nodes on the minimap from there, so the route cuts corners and is shorter, and nodes close together become one stop.
 - **Direction arrows** along the lines on both maps show which way round to ride each loop. Reverse them or turn them off on the Display tab.
@@ -48,6 +49,7 @@ Install it with the CurseForge app, or download the file and unzip it into your 
 - **Edit** a route to change its zone, nodes, name or pass distance; it finds the loop again when you save.
 - **Skip a node everywhere**: right-click it on the **New route** tab (Poor Copper Ore, Wilted Peacebloom...). It stays off, **Select all** leaves it out, new ones don't join your routes, and routes that had it drop it when you **Rebuild** them. Right-click it again (or click it) to stop skipping it. `/gpf skipped` lists them.
 - **Keep routes out of an area**: on the **Taboo areas** tab, pick the zone and click **Draw a taboo area**. The world map opens on that zone: left-click for each corner, right-click to take the last one back (scroll to zoom, drag to move the map), then click **Finish** at the top of the map. The routes in that zone are worked out again to go round it. Delete an area from the same tab.
+- **Make routes follow the roads**: on the **Trails** tab click **Record a trail** (or type `/gpf trail`, or set a key for it in Key Bindings, AddOns), then walk or ride the way you want your routes to go: roads, paths, the way round the hills. Click **Stop recording** (or `/gpf trail` again) when you're done. The routes in that zone are worked out again to follow it. Record as many trails as you like; where they cross they join up. A portal, a flight or another zone starts a new trail. Delete one from the same tab.
 - **A shorter run**: set **Lap time** on the **New route** tab (or Edit a route) to how long you want one lap to take, like 10 minutes. The route goes round the busiest part of the zone and takes in as many nodes as fit. **Whole zone** (all the way left) uses every node. Lap times are riding time at your mount's speed, not counting stops to gather.
 - **Rebuild** a route after gathering more of a zone, so it takes in every node GatherMate2 knows now.
 - **Same route every time you come to a zone**: switch on **Favourite** on that route on the **Routes** tab. **Reverse** turns its loop round.
@@ -62,6 +64,7 @@ Install it with the CurseForge app, or download the file and unzip it into your 
 | **Routes** | Every route, sorted by name: color, name (click to rename), Edit, Rebuild, Reverse, Delete, zone, nodes, length in yards, time for a lap, run stats, show, favourite |
 | **New route** | Zone, the nodes GatherMate2 knows there (with Select all for each kind; right-click one to skip it), name, route passes within, lap time, Make route. Starts blank each time; Edit fills it in from a route |
 | **Taboo areas** | Zone, Draw a taboo area, show them on the world map (red, hatched), and each area in the zone with its size, Show and Delete |
+| **Trails** | Zone, Record a trail / Stop recording, show them on the world map (orange), and each trail in the zone with its length, Show and Delete |
 | **Display** | Lines on the world map and the minimap: width, opacity, and each route's own color or one you pick, for each map; direction arrows (on or off, reversed), line to the route, TomTom waypoint; the range circle (on or off, color, radius, opacity); add new nodes to routes, minimap button, smart start; Restore defaults puts them all back; Combine duplicate nodes (GatherMate2 nodes saved twice in one place) |
 | **HUD** | The HUD in the middle of the screen: on or off, turn with you or north up, show nodes, show in combat, size, zoom, opacity, height, picked nodes, share picks, spot nodes near me, without a route, only my professions |
 
@@ -74,6 +77,7 @@ Install it with the CurseForge app, or download the file and unzip it into your 
 | `/gpf hide`, `/gpf show` | Hide or show every line |
 | `/gpf skipped` | List the nodes on your skip list |
 | `/gpf tomtom` | Turn the TomTom waypoint on or off |
+| `/gpf trail` | Start or stop recording a trail for your routes to follow (`/gpf trail start` and `/gpf trail stop` also work) |
 | `/gpf hud` | Turn the HUD in the middle of the screen on or off (`/gpf hud on` and `/gpf hud off` set it; all work in a macro) |
 | `/gpf start` | Start the route you're on from the stop ahead of you, the way you're facing |
 | `/gpf stats` | Nodes (and gold, with a price addon) gathered on the routes in your zone: this session and your best run |

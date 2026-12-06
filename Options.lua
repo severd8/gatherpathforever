@@ -1,5 +1,5 @@
 -- GatherPath Forever: the window (/gpf), in the shared look (Theme.lua).
--- Tabs down the left: Routes (the ones you have), New route, Taboo areas, Display, HUD.
+-- Tabs down the left: Routes (the ones you have), New route, Taboo areas, Trails, Display, HUD.
 --
 -- Layout rules: rows 26 apart; a dropdown after a row label starts at DROP_X;
 -- lists that can grow (routes, kinds of node) scroll.
@@ -712,6 +712,136 @@ local function BuildTaboo(p)
     end)
 end
 
+---------------------------------------------------------------------------
+-- Trails tab (since 1.22.0): record a trail, the trails in a zone, Delete
+---------------------------------------------------------------------------
+local trailZone   -- the map whose trails are listed
+local TRAIL_ROW = 30
+
+local function TrailZoneChoices()
+    local seen, list = {}, {}
+    local function Add(m) if m and not seen[m] then seen[m] = true; list[#list + 1] = m end end
+    for _, m in ipairs(GP:GatherZones()) do Add(m) end
+    for m in pairs(GP.db.trails) do Add(m) end
+    for _, m in ipairs(GP:RouteZones()) do Add(m) end
+    Add(GP:PlayerMap())
+    table.sort(list, function(a, b) return GP:MapName(a) < GP:MapName(b) end)
+    return list
+end
+
+local function BuildTrails(p)
+    T.RowLabel(p, "Zone", 0, 0)
+    local zone = T.Dropdown(p, 300, {}, function(k) return k and GP:MapName(k) or "Pick a zone" end,
+        function() return trailZone end, function(k) trailZone = k; GP:RefreshConfig() end)
+    zone:SetPoint("TOPLEFT", DROP_X, 0)
+    zone.menuScroll = 300
+    refs.trailZone = zone
+    local here = FlatButton(p, "My zone", 90)
+    here:SetPoint("LEFT", zone, "RIGHT", 8, 0)
+    here:SetScript("OnClick", function()
+        trailZone = GP:PlayerMap()
+        GP:RefreshConfig()
+    end)
+    T.Tooltip(here, "My zone", "Pick the zone you're in.")
+    refs.trailMyZone = here
+
+    T.Note(p, "The game doesn't tell addons where hills, trees and walls are, so a route's line can run "
+        .. "straight over a mountain. Record a trail: walk or ride the way you'd really go, then stop. "
+        .. "Routes in that zone then follow your trails, and only step off them for nodes close by.", 0, -34, PAGE_W)
+
+    local rec = FlatButton(p, "Record a trail", 180, 24)
+    rec:SetPoint("TOPLEFT", 0, -92)
+    rec:SetScript("OnClick", function()
+        GP:ToggleTrail()
+        if GP:IsRecording() then trailZone = GP.recording.mapID end
+        GP:RefreshConfig()
+    end)
+    T.Tooltip(rec, "Record a trail", "Starts recording where you are. Walk or ride your loop (roads, "
+        .. "paths, the way round the hills), then click Stop recording, or type /gpf trail. "
+        .. "You can also set a key for it in Key Bindings, AddOns.")
+    refs.trailRecord = rec
+
+    local show = T.LabeledSwitch(p, "Show on the world map", COL2, -96)
+    show:SetScript("OnClick", function(self)
+        GP.db.trailShow = not self:IsOn()
+        GP:Changed()
+    end)
+    T.Tooltip(show, "Show on the world map", "Draw your trails on the world map, in orange. "
+        .. "The one you're recording is always shown.")
+    refs.trailShow = show
+
+    local LIST_Y = -130
+    local holder = CreateFrame("Frame", nil, p)
+    holder:SetPoint("TOPLEFT", 0, LIST_Y)
+    holder:SetSize(PAGE_W, BODY_H + LIST_Y)
+    T.Fill(holder, C.card)
+    T.Border(holder, C.line)
+    local inner = CreateFrame("Frame", nil, holder)
+    inner:SetPoint("TOPLEFT", 10, -8)
+    inner:SetPoint("BOTTOMRIGHT", -4, 8)
+    local scroll = T.ScrollArea(inner, BODY_H + LIST_Y - 16)
+    local list = scroll.child
+    local empty = T.Note(holder, "", 12, -12, PAGE_W - 24)
+    refs.trailEmpty = empty
+    local rows = {}
+    refs.trailRows = rows
+
+    local function Row(i)
+        if rows[i] then return rows[i] end
+        local r = CreateFrame("Frame", nil, list)
+        r:SetSize(PAGE_W - 30, TRAIL_ROW - 4)
+        r.text = Text(r, "", "GameFontHighlight")
+        r.text:SetPoint("LEFT", 4, 0)
+        r.del = FlatButton(r, "Delete", 80, 20)
+        r.del:SetPoint("RIGHT", 0, 0)
+        r.del:SetScript("OnClick", function(self)
+            local m, idx = self.mapID, self.index
+            if not (m and idx) then return end
+            GP:Confirm(("Delete trail %d in |cffffd100%s|r? Your routes there are worked out again."):format(
+                idx, GP:MapName(m)), "Delete", function() GP:DeleteTrail(m, idx) end)
+        end)
+        T.Tooltip(r.del, "Delete", "Delete this trail. The routes in this zone are worked out again without it.")
+        r.view = FlatButton(r, "Show", 80, 20)
+        r.view:SetPoint("RIGHT", r.del, "LEFT", -8, 0)
+        r.view:SetScript("OnClick", function(self)
+            if not self.mapID then return end
+            if GP.config then GP.config:Hide() end
+            if OpenWorldMap then pcall(OpenWorldMap, self.mapID) end
+        end)
+        T.Tooltip(r.view, "Show", "Open the world map on this zone.")
+        rows[i] = r
+        return r
+    end
+
+    AddRefresher(function()
+        if not trailZone then trailZone = GP:PlayerMap() end
+        zone.keys = TrailZoneChoices()
+        zone:Refresh()
+        show:SetOn(GP.db.trailShow)
+        rec:SetText(GP:IsRecording() and "Stop recording" or "Record a trail")
+        local trails = trailZone and GP:Trails(trailZone) or {}
+        for i, xy in ipairs(trails) do
+            local r = Row(i)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * TRAIL_ROW)
+            r.text:SetText(("Trail %d  |cff8a8070-  about %s|r"):format(i, GP.FormatYards(GP:TrailYards(trailZone, xy))))
+            r.del.mapID, r.del.index = trailZone, i
+            r.view.mapID = trailZone
+            r:Show()
+        end
+        for i = #trails + 1, #rows do rows[i]:Hide(); rows[i].del.index = nil end
+        scroll:SetContent(PAGE_W - 30, math.max(1, #trails * TRAIL_ROW), true)
+        if not trailZone then
+            empty:SetText("Pick a zone above, or click My zone for the one you're in.")
+        elseif #trails == 0 then
+            empty:SetText(GP:IsRecording() and "Recording... walk your loop, then click Stop recording."
+                or ("No trails in " .. GP:MapName(trailZone) .. " yet. Go there and click Record a trail."))
+        else
+            empty:SetText("")
+        end
+    end)
+end
+
 -- Opens the Taboo areas tab on this zone (after drawing or cancelling)
 function GP:TabooTabInWindow(mapID)
     tabooZone = mapID
@@ -930,6 +1060,7 @@ local TABS = {
     { key = "routes",  label = "Routes",    icon = "Interface\\Icons\\INV_Misc_Map_01",   build = BuildRoutes },
     { key = "new",     label = "New route", icon = "Interface\\Icons\\INV_Misc_Flower_02", build = BuildNew },
     { key = "taboo",   label = "Taboo areas", icon = "Interface\\Icons\\INV_Misc_Bone_Skull_01", build = BuildTaboo },
+    { key = "trails",  label = "Trails",    icon = "Interface\\Icons\\Ability_Tracking", build = BuildTrails },
     { key = "display", label = "Display",   icon = "Interface\\Icons\\INV_Misc_Spyglass_03", build = BuildDisplay },
     { key = "hud",     label = "HUD",       icon = "Interface\\Icons\\INV_Misc_Eye_01", build = BuildHud },
 }

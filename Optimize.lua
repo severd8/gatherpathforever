@@ -33,8 +33,9 @@ local function Euclid(a, b)
 end
 O.Euclid = Euclid
 
--- Taboo areas the route keeps out of (O.Walls), while one is being worked out
--- (O.SetWalls). nil: none, every leg is a straight line.
+-- Taboo areas the route keeps out of (O.Walls), or recorded trails it keeps
+-- to (O.Trails, which goes round taboo areas too), while one is being worked
+-- out (O.SetWalls). nil: none, every leg is a straight line.
 local walls
 
 -- Yards to travel from a to b: straight, or round the taboo areas in the way
@@ -322,9 +323,295 @@ function Walls:Path(a, b)
     return out
 end
 
--- Use these walls (or none) for every distance from now on
+-- Use these walls (or trails, O.Trails, or none) for every distance from now on
 function O.SetWalls(w) walls = w end
 function O.GetWalls() return walls end
+
+---------------------------------------------------------------------------
+-- Recorded trails (since 1.22.0): lines the player walked (lists of { x, y }
+-- in yards, flat). Addons can't see hills, trees or walls, so a straight leg
+-- may run over a mountain; a trail is a way known to be walkable. Walking on
+-- a trail costs its yards. Walking off one costs OFF_TRAIL a yard for the
+-- first OFF_SHORT yards of a leg (a short hop out to a node and back) and
+-- OFF_FAR a yard after that, so a long leg across country only wins when the
+-- trails would take more than several times as far. Distances along the
+-- trails come from the shortest paths between every two trail points (worked
+-- out once, Dijkstra from each), and for each point the few places it would
+-- join the trails (the nearest point of each nearby stretch). Off the trails
+-- a leg goes straight (or round taboo areas: `base`).
+---------------------------------------------------------------------------
+local OFF_TRAIL = 3        -- each yard off a trail costs this many...
+local OFF_SHORT = 100      -- ...for this many yards of a leg,
+local OFF_FAR = 10         -- and this many after that
+local TRAIL_LINK = 25      -- yards: trail points this close join (two trails crossing, or a loop closing)
+local TRAIL_REACH = 300    -- yards: furthest a point looks for a way onto the trails
+local TRAIL_ENTRIES = 6    -- ways onto the trails kept for each point
+local CELL = 50            -- yards: the grid the trail points are filed in
+local TRAIL_MAX = 800      -- trail points the solver works with at most
+O.TRAIL_MAX = TRAIL_MAX
+local SNAP = 2             -- yards: points this close share what Info works out
+O.OFF_TRAIL, O.OFF_SHORT, O.OFF_FAR, O.TRAIL_LINK, O.TRAIL_REACH = OFF_TRAIL, OFF_SHORT, OFF_FAR, TRAIL_LINK, TRAIL_REACH
+
+-- What walking d yards off the trails costs
+local function OffCost(d)
+    if d <= OFF_SHORT then return d * OFF_TRAIL end
+    return OFF_SHORT * OFF_TRAIL + (d - OFF_SHORT) * OFF_FAR
+end
+O.OffCost = OffCost
+
+local Trails = {}
+Trails.__index = Trails
+
+local function Key(gx, gy) return gx * 65536 + gy end
+
+-- A small binary heap of { cost, vertex } for Dijkstra
+local function HeapPush(h, c, v)
+    local i = #h + 1
+    h[i] = { c, v }
+    while i > 1 do
+        local p = math.floor(i / 2)
+        if h[p][1] <= h[i][1] then break end
+        h[p], h[i] = h[i], h[p]
+        i = p
+    end
+end
+local function HeapPop(h)
+    local top = h[1]
+    local last = table.remove(h)
+    if #h > 0 then
+        h[1] = last
+        local i, n = 1, #h
+        while true do
+            local l, r, m = 2 * i, 2 * i + 1, i
+            if l <= n and h[l][1] < h[m][1] then m = l end
+            if r <= n and h[r][1] < h[m][1] then m = r end
+            if m == i then break end
+            h[m], h[i] = h[i], h[m]
+            i = m
+        end
+    end
+    return top
+end
+
+-- The trails as a network for the solver, on top of `base` (taboo areas, or
+-- nil). nil with no usable trail: then just `base`.
+function O.Trails(lines, base)
+    local verts, adj, grid, cells = {}, {}, {}, {}
+    local function Link(i, j, d)
+        adj[i][#adj[i] + 1] = j; adj[i][#adj[i] + 1] = d
+        adj[j][#adj[j] + 1] = i; adj[j][#adj[j] + 1] = d
+    end
+    -- past TRAIL_MAX points every k-th is kept (and each trail's ends), so
+    -- the table of distances (points x points) stays a sensible size
+    local total = 0
+    for _, xy in ipairs(lines or {}) do total = total + math.floor(#xy / 2) end
+    local every = math.max(1, math.ceil(total / TRAIL_MAX))
+    for li, xy in ipairs(lines or {}) do
+        if #xy >= 4 then
+            local prev
+            local last = #xy - 1
+            for k = 1, last, 2 do
+                if ((k - 1) / 2) % every == 0 or k == last then
+                    local v = { xy[k], xy[k + 1], line = li }
+                    local i = #verts + 1
+                    verts[i], adj[i] = v, {}
+                    if prev then v.prev = prev; verts[prev].next = i; Link(prev, i, Euclid(verts[prev], v)) end
+                    prev = i
+                    local gx, gy = math.floor(v[1] / CELL), math.floor(v[2] / CELL)
+                    local key = Key(gx, gy)
+                    if not grid[key] then
+                        grid[key] = { gx = gx, gy = gy }
+                        cells[#cells + 1] = grid[key]
+                    end
+                    table.insert(grid[key], i)
+                end
+            end
+        end
+    end
+    if #verts < 2 then return base end
+    -- where trails meet (or come close), and where one comes back near itself
+    for i, v in ipairs(verts) do
+        local cx, cy = math.floor(v[1] / CELL), math.floor(v[2] / CELL)
+        for gx = cx - 1, cx + 1 do
+            for gy = cy - 1, cy + 1 do
+                for _, j in ipairs(grid[Key(gx, gy)] or {}) do
+                    local u = verts[j]
+                    if j > i and v.next ~= j and v.prev ~= j then
+                        local d = Euclid(v, u)
+                        if d <= TRAIL_LINK and not (base and base:Blocked(v, u)) then Link(i, j, d) end
+                    end
+                end
+            end
+        end
+        Step(9)
+    end
+    -- yards along the trails from every point to every other
+    local D = {}
+    local n = #verts
+    for s = 1, n do
+        local dist = {}
+        for j = 1, n do dist[j] = HUGE end
+        dist[s] = 0
+        local heap = { { 0, s } }
+        while #heap > 0 do
+            local top = HeapPop(heap)
+            local c, u = top[1], top[2]
+            if c <= dist[u] then
+                local a = adj[u]
+                for k = 1, #a, 2 do
+                    local w, nc = a[k], c + a[k + 1]
+                    if nc < dist[w] then dist[w] = nc; HeapPush(heap, nc, w) end
+                end
+            end
+        end
+        D[s] = dist
+        Step(n)
+    end
+    return setmetatable({ base = base, verts = verts, adj = adj, cells = cells, D = D, snap = {},
+        info = setmetatable({}, { __mode = "k" }) }, Trails)
+end
+
+function Trails:Inside(p) return self.base ~= nil and self.base:Inside(p) end
+function Trails:Blocked(a, b) return self.base ~= nil and self.base:Blocked(a, b) end
+
+-- Yards (or the way's corners) straight from a to b, or round taboo areas
+function Trails:BaseDist(a, b) return self.base and self.base:Dist(a, b) or Euclid(a, b) end
+function Trails:BasePath(a, b) return self.base and self.base:Path(a, b) or {} end
+
+-- Where a point joins the trails: the nearest point of each stretch of trail
+-- within reach (a trail point no further than the ones either side of it),
+-- the TRAIL_ENTRIES cheapest, as a flat { vertex, cost, ... }. Kept while
+-- the point stays where it is.
+function Trails:Info(p)
+    local info = self.info[p]
+    if info and info.x == p[1] and info.y == p[2] then return info end
+    info = { x = p[1], y = p[2], pair = setmetatable({}, { __mode = "k" }) }
+    self.info[p] = info
+    -- points within a yard or so share their ways on (the solver tries many
+    -- spots near each other while it slides stops)
+    local q = math.floor(p[1] / SNAP) * 1e6 + math.floor(p[2] / SNAP)
+    local known = self.snap[q]
+    if known then info.entries = known; return info end
+    local verts, found = self.verts, {}
+    local px, py = p[1], p[2]
+    local near = {}
+    for _, cell in ipairs(self.cells) do
+        -- yards from p to the cell's square
+        local x0, y0 = cell.gx * CELL, cell.gy * CELL
+        local dx = px < x0 and x0 - px or (px > x0 + CELL and px - x0 - CELL or 0)
+        local dy = py < y0 and y0 - py or (py > y0 + CELL and py - y0 - CELL or 0)
+        if dx * dx + dy * dy <= TRAIL_REACH * TRAIL_REACH then
+            for _, i in ipairs(cell) do
+                local d = Euclid(p, verts[i])
+                if d <= TRAIL_REACH then near[i] = d end
+            end
+        end
+    end
+    for i, d in pairs(near) do
+        local v = verts[i]
+        local dp = v.prev and (near[v.prev] or Euclid(p, verts[v.prev]))
+        local dn = v.next and (near[v.next] or Euclid(p, verts[v.next]))
+        if (not dp or d <= dp) and (not dn or d <= dn) then found[#found + 1] = { i, d } end
+    end
+    table.sort(found, function(x, y) return x[2] < y[2] end)
+    local entries = {}
+    for k = 1, math.min(#found, TRAIL_ENTRIES) do
+        local i = found[k][1]
+        local d = self.base and self:BaseDist(p, verts[i]) or found[k][2]
+        entries[#entries + 1] = i
+        entries[#entries + 1] = OffCost(d)
+    end
+    Step(#found + 4)
+    info.entries = entries
+    self.snap[q] = entries
+    return info
+end
+
+-- The cheapest way from a to b by the trails: its cost and the trail points
+-- it gets on and off at (nil, nil when no trail is in reach of both)
+function Trails:Way(a, b)
+    local ea, eb = self:Info(a).entries, self:Info(b).entries
+    local best, on, off = HUGE, nil, nil
+    local D = self.D
+    for i = 1, #ea, 2 do
+        local u, cu = ea[i], ea[i + 1]
+        local Du = D[u]
+        for j = 1, #eb, 2 do
+            local v = eb[j]
+            local c = cu + Du[v] + eb[j + 1]
+            if c < best then best, on, off = c, u, v end
+        end
+    end
+    return best, on, off
+end
+
+-- What a leg from a to b costs: straight across (OffCost), or onto
+-- the trails, along them and off again, whichever is less
+function Trails:Dist(a, b)
+    local ia, ib = self:Info(a), self:Info(b)
+    local d = ia.pair[ib]
+    if d then return d end
+    d = math.min(OffCost(self:BaseDist(a, b)), (self:Way(a, b)))
+    ia.pair[ib] = d
+    ib.pair[ia] = d
+    return d
+end
+
+-- The points a leg from a to b bends at, in order: along the trails if
+-- that's the cheaper way (with any corners of taboo areas on the way on and
+-- off), else the straight leg's (none, or round taboo areas)
+function Trails:Path(a, b)
+    local way, on, off = self:Way(a, b)
+    if not on or OffCost(self:BaseDist(a, b)) <= way then return self:BasePath(a, b) end
+    local verts, adj, D = self.verts, self.adj, self.D
+    local out = self:BasePath(a, verts[on])
+    local u = on
+    local guard = #verts
+    while true do
+        out[#out + 1] = { verts[u][1], verts[u][2], trail = true }
+        if u == off or guard <= 0 then break end
+        guard = guard - 1
+        -- step to the neighbour that the shortest way to `off` goes through
+        local a2, nextU, left = adj[u], nil, D[u][off]
+        for k = 1, #a2, 2 do
+            local w = a2[k]
+            if math.abs(a2[k + 1] + D[w][off] - left) < 1e-6 * (1 + left) then nextU = w; break end
+        end
+        if not nextU then break end
+        u = nextU
+    end
+    for _, v in ipairs(self:BasePath(verts[off], b)) do out[#out + 1] = v end
+    return out
+end
+
+-- Douglas-Peucker: the points of a line (flat { x, y, ... }) that keep it
+-- within `tolerance` yards of where it was; first and last always kept
+function O.Simplify(xy, tolerance)
+    local n = math.floor(#xy / 2)
+    if n <= 2 then return { unpack(xy) } end
+    local keep = { [1] = true, [n] = true }
+    local stack = { 1, n }
+    while #stack > 0 do
+        local j = table.remove(stack)
+        local i = table.remove(stack)
+        local a, b = { xy[2 * i - 1], xy[2 * i] }, { xy[2 * j - 1], xy[2 * j] }
+        local far, at = 0, nil
+        for k = i + 1, j - 1 do
+            local d = O.SegDist(a, b, { xy[2 * k - 1], xy[2 * k] })
+            if d > far then far, at = d, k end
+        end
+        if at and far > tolerance then
+            keep[at] = true
+            stack[#stack + 1] = i; stack[#stack + 1] = at
+            stack[#stack + 1] = at; stack[#stack + 1] = j
+        end
+    end
+    local out = {}
+    for k = 1, n do
+        if keep[k] then out[#out + 1] = xy[2 * k - 1]; out[#out + 1] = xy[2 * k] end
+    end
+    return out
+end
 
 -- The loop (stops in order) with the corners each blocked leg bends round
 -- put in between; those carry bend = true

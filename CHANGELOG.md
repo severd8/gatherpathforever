@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.22.0
+
+- **Recorded trails**: routes can now follow the way you really walk instead of a straight line over hills, through trees or up a cliff. The game doesn't tell addons where the ground is passable, so you show it once: open the new **Trails** tab and click **Record a trail** (or type **/gpf trail**, or set a key for it in Key Bindings, AddOns), then walk or ride your loop along the roads and paths. Click **Stop recording** when you're done. Every route in that zone is worked out again to follow your trails, and only steps off them for nodes close by. Record as many as you like; where trails cross or come close they join up. Your trails show in orange on the world map, and the one you're recording draws as you go. A portal, a flight or another zone starts a new trail, and logging out while recording keeps what you walked. Thanks to Enel300 for the report.
+- With a trail, a route takes a little longer to work out, and has more bends on the map (one where the trail turns).
+
 ## 1.21.1
 
 - **Only my professions** is surer to find your gathering profession when you log in. If the game hadn't loaded your professions yet, the HUD could keep showing both herbs and ore; now it looks again a few seconds later.

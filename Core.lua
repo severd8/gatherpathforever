@@ -57,6 +57,7 @@ GP.DEFAULTS = {
     hudFree = true,        -- with no route showing in your zone, the HUD shows every herb and ore node there
     hudMine = true,        -- ...only herbs if you know Herbalism, only ore if you know Mining (both or neither: both)
     tabooShow = true,      -- taboo areas drawn (red, hatched) on the world map
+    trailShow = true,      -- recorded trails drawn on the world map
     autoAdd = true,        -- nodes GatherMate2 finds later join the routes they belong to
     minimapButton = true,
     minimapAngle = 200,
@@ -164,6 +165,24 @@ function GP:LoadSettings()
         end
     end
     db.taboos = taboos
+    -- recorded trails: { [mapID] = { { x1, y1, x2, y2, ... }, ... } }, map positions 0-1
+    local trails = {}
+    if type(db.trails) == "table" then
+        for mapID, list in pairs(db.trails) do
+            if type(mapID) == "number" and type(list) == "table" then
+                local keep = {}
+                for _, xy in ipairs(list) do
+                    if type(xy) == "table" and #xy >= 4 and #xy % 2 == 0 then
+                        local ok = true
+                        for i = 1, #xy do ok = ok and type(xy[i]) == "number" end
+                        if ok then keep[#keep + 1] = xy end
+                    end
+                end
+                if #keep > 0 then trails[mapID] = keep end
+            end
+        end
+    end
+    db.trails = trails
     -- nodes you've gathered lately (the HUD's empty rings): { { mapID, x, y, kind, time }, ... }
     local picked = {}
     if type(db.picked) == "table" then
@@ -558,6 +577,196 @@ function GP:PumpQueue()
     end
 end
 
+---------------------------------------------------------------------------
+-- Recorded trails (since 1.22.0): ways you walked, which routes follow
+-- instead of going straight over hills and through trees. Recording looks
+-- at where you are every TRAIL_TICK seconds and keeps a point every
+-- TRAIL_STEP yards; a portal, a flight or another zone starts a new piece.
+-- Saved per map as flat { x1, y1, x2, y2, ... } (map positions 0-1).
+---------------------------------------------------------------------------
+GP.TRAIL_TICK = 0.5       -- seconds between looks at where you are
+GP.TRAIL_STEP = 8         -- yards between the points kept
+GP.TRAIL_JUMP = 120       -- yards in one look: a portal, a hearth or a flight; the trail breaks there
+GP.TRAIL_TOLERANCE = 3    -- yards a saved trail may stray from where you went (so it keeps fewer points)
+GP.TRAIL_MIN = 30         -- yards: a shorter piece isn't kept
+GP.TRAIL_COLOR = { 0.92, 0.66, 0.28 }
+
+-- The trails on a map: a list of flat { x1, y1, x2, y2, ... } (map positions)
+function GP:Trails(mapID)
+    return self.db.trails[mapID] or {}
+end
+
+-- A trail's length in yards
+function GP:TrailYards(mapID, xy)
+    local w, h = Yards(mapID)
+    local total = 0
+    for k = 3, #xy - 1, 2 do
+        local dx, dy = (xy[k] - xy[k - 2]) * w, (xy[k + 1] - xy[k - 1]) * h
+        total = total + sqrt(dx * dx + dy * dy)
+    end
+    return total
+end
+
+-- What the solver works with on a map: its trails (O.Trails) on top of its
+-- taboo areas, or just the taboo areas, or nil. Kept until either changes.
+local netCache = {}
+GP.trailVersion = 0
+local function NetFor(mapID)
+    local walls = WallsFor(mapID)
+    local list = GP.db.trails[mapID]
+    if not list or #list == 0 then return walls end
+    local c = netCache[mapID]
+    if c and c.taboo == GP.tabooVersion and c.trail == GP.trailVersion then return c.net end
+    local w, h = Yards(mapID)
+    local lines = {}
+    for i, xy in ipairs(list) do
+        local l = {}
+        for k = 1, #xy, 2 do l[k], l[k + 1] = xy[k] * w, xy[k + 1] * h end
+        lines[i] = l
+    end
+    local net = O.Trails(lines, walls)
+    netCache[mapID] = { taboo = GP.tabooVersion, trail = GP.trailVersion, net = net }
+    return net
+end
+GP.NetFor = NetFor
+
+function GP:IsRecording() return self.recording ~= nil end
+
+-- Starts recording a trail where you are
+function GP:StartTrail()
+    if self.recording then return false end
+    local mapID = self:PlayerMap()
+    if not (mapID and PlayerPos(mapID)) then
+        Print("can't tell where you are here, so there's no trail to record.")
+        return false
+    end
+    self.recording = { mapID = mapID, pts = {}, saved = 0, yards = 0, maps = {} }
+    if not self.trailFrame then
+        local f = CreateFrame("Frame")
+        f.wait = 0
+        self.trailFrame = f
+    end
+    local f = self.trailFrame
+    f.wait = 0
+    f:SetScript("OnUpdate", function(frame, elapsed)
+        frame.wait = frame.wait + (elapsed or 0)
+        if frame.wait >= GP.TRAIL_TICK then
+            frame.wait = 0
+            GP:SampleTrail()
+        end
+    end)
+    self:SampleTrail()
+    Print(("recording a trail in %s. Walk or ride the way you want your routes to go, then type "
+        .. "|cffffd100/gpf trail|r again (or click Stop recording on the Trails tab) to save it."):format(self:MapName(mapID)))
+    self:Changed()
+    return true
+end
+
+-- The piece being recorded is done (stopped, another zone, a portal): kept
+-- (with fewer points, within TRAIL_TOLERANCE of where you went) if it's at
+-- least TRAIL_MIN yards long
+function GP:EndTrailPiece()
+    local rec = self.recording
+    if not rec then return end
+    local mapID, pts = rec.mapID, rec.pts
+    rec.pts, rec.last = {}, nil
+    if #pts < 4 then return end
+    local len = self:TrailYards(mapID, pts)
+    if len < self.TRAIL_MIN then return end
+    local w, h = Yards(mapID)
+    local yards = {}
+    for k = 1, #pts, 2 do yards[k], yards[k + 1] = pts[k] * w, pts[k + 1] * h end
+    local keep = O.Simplify(yards, self.TRAIL_TOLERANCE)
+    local xy = {}
+    for k = 1, #keep, 2 do xy[k], xy[k + 1] = Round(keep[k] / w), Round(keep[k + 1] / h) end
+    self.db.trails[mapID] = self.db.trails[mapID] or {}
+    table.insert(self.db.trails[mapID], xy)
+    self.trailVersion = self.trailVersion + 1
+    rec.saved, rec.yards, rec.maps[mapID] = rec.saved + 1, rec.yards + len, true
+end
+
+-- One look at where you are (map position) while recording
+function GP:TrailPoint(mapID, x, y)
+    local rec = self.recording
+    if not rec or not (mapID and x and y) then return end
+    if mapID ~= rec.mapID then
+        self:EndTrailPiece()
+        rec.mapID = mapID
+    end
+    local last = rec.last
+    if last then
+        local w, h = Yards(mapID)
+        local dx, dy = (x - last[1]) * w, (y - last[2]) * h
+        local d = sqrt(dx * dx + dy * dy)
+        if d > self.TRAIL_JUMP then
+            self:EndTrailPiece()   -- went through a portal (or the like): a new piece from here
+        elseif d < self.TRAIL_STEP then
+            return
+        end
+    end
+    rec.pts[#rec.pts + 1] = Round(x)
+    rec.pts[#rec.pts + 1] = Round(y)
+    rec.last = { x, y }
+    self:DrawWorldMap()
+end
+
+function GP:SampleTrail()
+    local rec = self.recording
+    if not rec then return end
+    if UnitOnTaxi and UnitOnTaxi("player") then
+        self:EndTrailPiece()   -- a flight isn't a way to walk
+        return
+    end
+    local mapID = self:PlayerMap()
+    local x, y
+    if mapID then x, y = PlayerPos(mapID) end
+    self:TrailPoint(mapID, x, y)
+end
+
+-- Stops recording and keeps what you walked. The routes where it was are
+-- worked out again to follow it.
+function GP:StopTrail()
+    local rec = self.recording
+    if not rec then return false end
+    self:SampleTrail()   -- where you stopped
+    self:EndTrailPiece()
+    self.recording = nil
+    if self.trailFrame then self.trailFrame:SetScript("OnUpdate", nil) end
+    if rec.saved == 0 then
+        Print(("trail not kept: it needs at least %d yards of walking."):format(self.TRAIL_MIN))
+    else
+        local where, n = nil, 0
+        for m in pairs(rec.maps) do where, n = m, n + 1 end
+        local routes = false
+        for m in pairs(rec.maps) do if #self:RoutesOn(m) > 0 then routes = true end end
+        local text = rec.saved == 1 and ("trail saved in %s, about %s."):format(self:MapName(where), self.FormatYards(rec.yards))
+            or ("%d trails saved%s, about %s in all (a portal, a flight or another zone starts a new one)."):format(
+                rec.saved, n == 1 and (" in " .. self:MapName(where)) or "", self.FormatYards(rec.yards))
+        Print(text .. (routes and " Your routes there are worked out again to follow it." or
+            " Routes you make there will follow it."))
+        for m in pairs(rec.maps) do self:RebuildZone(m) end
+    end
+    self:Changed()
+    return true
+end
+
+function GP:ToggleTrail()
+    if self.recording then return self:StopTrail() end
+    return self:StartTrail()
+end
+
+-- Deletes a trail; the routes on that map are worked out again without it
+function GP:DeleteTrail(mapID, index)
+    local list = self.db.trails[mapID]
+    if not (list and list[index]) then return false end
+    table.remove(list, index)
+    if #list == 0 then self.db.trails[mapID] = nil end
+    self.trailVersion = self.trailVersion + 1
+    self:Changed()
+    self:RebuildZone(mapID)
+    return true
+end
+
 -- Timed runs (since 1.15.0): route.minutes (5-60; nil = the whole zone).
 -- The yards it may be: that many minutes at your speed (GP:Speed()).
 function GP:RunYards(route)
@@ -641,7 +850,7 @@ end
 local function Build(route)
     local raw = GP:CollectNodes(route.mapID, route.kinds)
     local w, h = Yards(route.mapID)
-    local walls = WallsFor(route.mapID)
+    local walls = NetFor(route.mapID)   -- taboo areas and trails
     local pts = {}
     for _, p in ipairs(raw) do
         local q = { p[1] * w, p[2] * h }
@@ -941,7 +1150,7 @@ end
 function GP:AddNode(mapID, kind, x, y, name)
     if not self.db.autoAdd or self:IsSkipped(name) then return 0 end
     local w, h = Yards(mapID)
-    local walls = WallsFor(mapID)
+    local walls = NetFor(mapID)
     if walls and walls:Inside({ x * w, y * h }) then return 0 end   -- in a taboo area
     local added = 0
     for _, route in ipairs(self:RoutesOn(mapID)) do
@@ -966,7 +1175,7 @@ function GP:AddNode(mapID, kind, x, y, name)
                 if sight > 0 and n > 1 then
                     spot = O.Place(pts[at], pts[at % n + 1], c, sight)
                 end
-                -- with taboo areas, the corners the new legs bend round go in too
+                -- with taboo areas or trails, the points the new legs bend at go in too
                 local add = {}
                 if walls then
                     for _, v in ipairs(walls:Path(pts[at], spot)) do add[#add + 1] = v end
@@ -994,7 +1203,7 @@ end
 -- only pass near their nodes)
 function GP:RemoveNode(mapID, kind, x, y, name)
     local w, h = Yards(mapID)
-    local walls = WallsFor(mapID)
+    local walls = NetFor(mapID)
     local removed = 0
     for _, route in ipairs(self:RoutesOn(mapID)) do
         if not route.working and route.kinds[kind] and route.kinds[kind][name]
@@ -1007,7 +1216,7 @@ function GP:RemoveNode(mapID, kind, x, y, name)
                     table.remove(p, 2 * i - 1)
                     local n = self:NodeCount(route)
                     if walls and n >= 2 then
-                        -- its neighbours now meet: round any taboo area between them
+                        -- its neighbours now meet: round any taboo area, or along the trails, between them
                         local a = (i - 2) % n + 1
                         local b = a % n + 1
                         local pa, pb = { p[2 * a - 1] * w, p[2 * a] * h }, { p[2 * b - 1] * w, p[2 * b] * h }
@@ -1215,6 +1424,7 @@ function Pin:OnLoad()
     self.pool = LinePool(self, "OVERLAY")
     self.arrows = LinePool(self, "OVERLAY")
     self.taboo = LinePool(self, "ARTWORK")   -- taboo areas, under the routes
+    self.trail = LinePool(self, "ARTWORK")   -- recorded trails, under the routes too
     self.draft = LinePool(self, "OVERLAY")   -- the area being drawn
     self:SetScript("OnUpdate", function(pin) if GP.drawing then pin:DrawDraft() end end)
 end
@@ -1337,6 +1547,27 @@ function Pin:DrawDraft()
 end
 
 -- Where a route's map sits on the map shown: offsets and sizes (0..1), or nil
+-- The recorded trails of the map shown (and the one being recorded, brighter)
+function Pin:DrawTrails(mapID, w, h, scale)
+    local pool = self.trail
+    if not pool then return end
+    pool:Begin()
+    local db, rec = GP.db, GP.recording
+    local function Line(xy, alpha, width)
+        for k = 3, #xy - 1, 2 do
+            local line = pool:Get()
+            Paint(line, GP.TRAIL_COLOR, alpha, width / scale)
+            line:SetStartPoint("TOPLEFT", self, xy[k - 2] * w, -xy[k - 1] * h)
+            line:SetEndPoint("TOPLEFT", self, xy[k] * w, -xy[k + 1] * h)
+        end
+    end
+    if db and mapID and (db.trailShow or rec) then
+        for _, xy in ipairs(GP:Trails(mapID)) do Line(xy, 0.75, 2) end
+    end
+    if rec and rec.mapID == mapID then Line(rec.pts, 1, 3) end
+    pool:Done()
+end
+
 local function Placement(routeMap, shownMap)
     if routeMap == shownMap then return 0, 0, 1, 1, true end
     if not C_Map.GetMapRectOnMap then return nil end
@@ -1358,6 +1589,7 @@ function Pin:Draw()
     if map and shownMap and map:IsShown() then
         local scale = self:GetEffectiveScale() / max(0.01, map:GetEffectiveScale())
         self:DrawTaboos(shownMap, self:GetWidth(), self:GetHeight(), scale)
+        self:DrawTrails(shownMap, self:GetWidth(), self:GetHeight(), scale)
         self:DrawDraft()
     end
     if db and db.worldMap and shownMap and map:IsShown() then
@@ -1421,6 +1653,8 @@ function Provider:RemoveAllData()
         self.pin.arrows:Done()
         self.pin.taboo:Begin()
         self.pin.taboo:Done()
+        self.pin.trail:Begin()
+        self.pin.trail:Done()
     end
 end
 
@@ -2357,6 +2591,10 @@ BINDING_NAME_GATHERPATHFOREVER_HUD = "Show or hide the HUD"
 function GatherPathForever_ToggleHud()
     if GP.db then GP:ToggleHud(true) end
 end
+BINDING_NAME_GATHERPATHFOREVER_TRAIL = "Start or stop recording a trail"
+function GatherPathForever_ToggleTrail()
+    if GP.db then GP:ToggleTrail() end
+end
 
 ---------------------------------------------------------------------------
 -- Minimap test (/gpf scantest, since 1.16.1): can we read the minimap's
@@ -3198,6 +3436,7 @@ local function Help()
     print("  |cffffd100/gpf show|r, |cffffd100/gpf hide|r  show or hide all the lines")
     print("  |cffffd100/gpf skipped|r  the nodes on your skip list")
     print("  |cffffd100/gpf tomtom|r  turn the TomTom waypoint on or off")
+    print("  |cffffd100/gpf trail|r  start or stop recording a trail for your routes to follow")
     print("  |cffffd100/gpf start|r  start the route you're on from the stop ahead of you, the way you're facing")
     print("  |cffffd100/gpf stats|r  nodes (and gold, with a price addon) gathered on the routes in your zone: "
         .. "this session and your best run")
@@ -3223,6 +3462,16 @@ SlashCmdList.GATHERPATHFOREVER = function(msg)
         end
     elseif cmd == "tomtom" or cmd == "waypoint" then
         GP:ToggleTomTom()
+    elseif cmd == "trail" or cmd == "record" then
+        -- "/gpf trail" switches recording; "/gpf trail start" and "/gpf trail stop" set it
+        local arg = (msg or ""):lower():match("^%s*%S+%s+(%S+)")
+        if arg == "start" or arg == "on" then
+            if not GP:IsRecording() then GP:StartTrail() end
+        elseif arg == "stop" or arg == "off" then
+            if GP:IsRecording() then GP:StopTrail() else Print("not recording a trail.") end
+        else
+            GP:ToggleTrail()
+        end
     elseif cmd == "hud" then
         -- "/gpf hud" switches it; "/gpf hud on" and "/gpf hud off" set it (for macros)
         local arg = (msg or ""):lower():match("^%s*%S+%s+(%S+)")
@@ -3299,6 +3548,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         GP:DrawHud()
     elseif event == "PLAYER_LOGOUT" then
         if GP.db then for _, r in ipairs(GP.db.routes) do GP:EndRun(r) end end
+        if GP.recording then GP:StopTrail() end   -- keep what was walked
     else
         if GP.db then
             GP:EndIdleRuns(true)   -- left the zone: its runs are over

@@ -324,6 +324,106 @@ do
 end
 
 ---------------------------------------------------------------------------
+STEP("trails in the solver")
+do
+    check(O.Trails({}) == nil and O.Trails({ { 1, 1 } }) == nil, "no trail (or one point): nothing to follow")
+    local Wb = O.Walls({ { 2000, 2000, 2100, 2000, 2100, 2100 } })
+    check(O.Trails({}, Wb) == Wb, "no trail: just the taboo areas")
+    check(O.OffCost(50) == 50 * O.OFF_TRAIL and O.OffCost(300) == O.OFF_SHORT * O.OFF_TRAIL + 200 * O.OFF_FAR,
+        "off the trails: cheap for a short hop, dear for a long way")
+    -- a mountain between x 400 and 600, from y 0 to 800 (the solver can't see it);
+    -- the trail goes round its foot: down x 300, along y 900, up x 700
+    local trail = {}
+    local function Add(x, y) trail[#trail + 1] = x; trail[#trail + 1] = y end
+    for y = 100, 900, 50 do Add(300, y) end
+    for x = 350, 700, 50 do Add(x, 900) end
+    for y = 850, 100, -50 do Add(700, y) end
+    local T = O.Trails({ trail })
+    check(T and #T.verts == #trail / 2, "a point for each trail point")
+    check(not T:Inside({ 500, 500 }) and not T:Blocked({ 100, 500 }, { 900, 500 }), "no taboo areas under it")
+    local a, b = { 280, 150 }, { 720, 150 }
+    local path = T:Path(a, b)
+    check(#path > 10 and path[1][1] == 300 and path[1][2] == 150 and path[#path][1] == 700 and path[#path][2] == 150,
+        "from one side to the other: on at the nearest point, round the foot, off at the nearest")
+    local lowest = 0
+    for _, v in ipairs(path) do lowest = math.max(lowest, v[2]); check(v.trail, "every bend is on the trail") end
+    check(lowest == 900, "it goes all the way round")
+    check(near(T:Dist(a, b), 20 * O.OFF_TRAIL * 2 + 750 * 2 + 400, 0.01), "costed: 20 yards off at each end, 1900 along")
+    check(near(T:Dist(a, b), T:Dist(b, a)), "the same both ways")
+    check(#T:Path({ 280, 150 }, { 280, 190 }) == 0, "two points close together off the trail: straight across")
+    check(#T:Path({ 3000, 3000 }, { 3500, 3000 }) == 0, "far from any trail: straight across")
+    -- a field of nodes on both sides: with the trail no leg goes over the mountain
+    local function overMountain(stops)
+        local bad = 0
+        for i = 1, #stops do
+            local p, q = stops[i], stops[i % #stops + 1]
+            for s = 0, 1, 0.02 do
+                local x, y = p[1] + (q[1] - p[1]) * s, p[2] + (q[2] - p[2]) * s
+                if x > 400 and x < 600 and y < 800 then bad = bad + 1; break end
+            end
+        end
+        return bad
+    end
+    local function covered(nodes, stops, r)
+        for _, c in ipairs(nodes) do
+            local best = math.huge
+            for i = 1, #stops do best = math.min(best, O.SegDist(stops[i], stops[i % #stops + 1], c)) end
+            if best > r + 0.5 then return false end
+        end
+        return true
+    end
+    for _, r in ipairs({ 0, 60 }) do
+        for _ = 1, 3 do
+            local pts = {}
+            for _ = 1, 15 do pts[#pts + 1] = { 200 + math.random() * 150, 100 + math.random() * 600 } end
+            for _ = 1, 15 do pts[#pts + 1] = { 650 + math.random() * 150, 100 + math.random() * 600 } end
+            check(overMountain(O.Shortcut(pts, r)) > 0, "(straight lines go over it)")
+            O.SetWalls(T)
+            local stops = O.Expand(O.Shortcut(pts, r))
+            O.SetWalls(nil)
+            check(overMountain(stops) == 0, "with the trail, nothing goes over the mountain (passes within " .. r .. ")")
+            local onTrail, nodes = 0, 0
+            for _, st in ipairs(stops) do
+                if st.trail then onTrail = onTrail + 1 elseif not st.bend then nodes = nodes + 1 end
+            end
+            check(onTrail > 10, "the loop bends along the trail")
+            if r == 0 then check(nodes == 30, "every node is still a stop") end
+            if r > 0 then check(covered(pts, stops, r), "every node is still passed within reach") end
+        end
+    end
+    check(O.GetWalls() == nil, "trails off again")
+    -- trails on top of taboo areas: the way on and off the trail goes round them
+    local block = O.Walls({ { 250, 300, 290, 300, 290, 500, 250, 500 } })
+    local TW = O.Trails({ trail }, block)
+    check(TW:Inside({ 270, 400 }) and TW:Blocked({ 200, 400 }, { 350, 400 }), "taboo areas still count")
+    O.SetWalls(TW)
+    local pts = { { 200, 400 }, { 200, 200 }, { 750, 300 }, { 750, 600 } }
+    local stops = O.Expand(O.Shortcut(pts, 0))
+    O.SetWalls(nil)
+    local bad = 0
+    for i = 1, #stops do if block:Blocked(stops[i], stops[i % #stops + 1]) then bad = bad + 1 end end
+    check(bad == 0 and overMountain(stops) == 0, "no leg through the taboo area or over the mountain")
+    -- trails that cross are joined where they meet
+    local cross = O.Trails({ { 0, 500, 1000, 500 }, { 500, 0, 500, 1000 } })
+    check(#cross.verts == 4 and cross.D[1][3] == math.huge, "two straight trails that don't share a point aren't joined")
+    local cross2 = O.Trails({ { 0, 500, 500, 500, 1000, 500 }, { 500, 0, 505, 505, 500, 1000 } })
+    check(cross2.D[1][6] < 1100, "trails with points close together are")
+    -- a great many trail points: every k-th is used, ends kept
+    local long = {}
+    for i = 1, 3000 do long[#long + 1] = i * 5; long[#long + 1] = (i % 7) * 3 end
+    local TL = O.Trails({ long })
+    check(#TL.verts <= O.TRAIL_MAX and #TL.verts > O.TRAIL_MAX / 2 and TL.verts[#TL.verts][1] == 15000,
+        "past " .. O.TRAIL_MAX .. " points it keeps fewer, and the trail's end")
+    -- keeping fewer points
+    local wobbly = {}
+    for x = 0, 500, 10 do wobbly[#wobbly + 1] = x; wobbly[#wobbly + 1] = 100 + (x % 20 == 0 and 1 or -1) end
+    check(#O.Simplify(wobbly, 3) == 4, "a wobbly straight line keeps its two ends")
+    local bent = { 0, 0, 100, 0, 200, 0, 200, 100, 200, 200 }
+    local s = O.Simplify(bent, 3)
+    check(#s == 6 and s[3] == 200 and s[4] == 0, "a corner is kept")
+end
+
+---------------------------------------------------------------------------
 STEP("load with GatherMate2")
 local E, W = 1429, 1436
 local gm = FakeGatherMate({
@@ -910,7 +1010,7 @@ for _, k in ipairs(GP.DISPLAY_KEYS) do
 end
 local listed = {}
 for _, k in ipairs(GP.DISPLAY_KEYS) do listed[k] = true end
-local notOnTab = { minimapAngle = true, sight = true, nextColor = true, tabooShow = true }
+local notOnTab = { minimapAngle = true, sight = true, nextColor = true, tabooShow = true, trailShow = true }
 for k in pairs(GP.DEFAULTS) do
     check(listed[k] or notOnTab[k], k .. ": every setting on the tab is restored")
 end
@@ -1828,6 +1928,127 @@ do
     check(not ui.tabooRows[1]:IsShown() and ui.tabooEmpty:GetText():find("No taboo areas", 1, true))
 
     r1.points, r1.nodes, r1.length, r1.kinds, r1.sight, r1.taboo = kept.points, kept.nodes, kept.length, kept.kinds, kept.sight, nil
+    GP:OpenConfig("routes")
+end
+
+---------------------------------------------------------------------------
+STEP("recorded trails")
+do
+    local r1 = GP.db.routes[1]
+    local kept = { points = { unpack(r1.points) }, nodes = r1.nodes, length = r1.length, kinds = r1.kinds, sight = r1.sight }
+    -- a route round the three Copper Veins: 0.3,0.3 - 0.7,0.7 - 0.3,0.7
+    r1.kinds, r1.sight = { Mining = { ["Copper Vein"] = true } }, 0
+    check(GP:RebuildRoute(r1))
+    RunJobs()
+    check(GP:NodeCount(r1) == 3, "three stops, straight lines")
+    local straight = r1.length
+    local function hasPoint(route, x, y)
+        local p = route.points
+        for i = 1, GP:NodeCount(route) do
+            if near(p[2 * i - 1], x, 0.002) and near(p[2 * i], y, 0.002) then return true end
+        end
+        return false
+    end
+    check(not hasPoint(r1, 0.7, 0.3), "nothing at the top right")
+
+    -- the Trails tab
+    GP:OpenConfig("trails")
+    check(GP.config.currentTab == "trails" and ui.trailZone.getter() == E, "a Trails tab, on your zone")
+    check(ui.trailEmpty:GetText():find("No trails in Elwynn Forest", 1, true), "none yet")
+    check(ui.trailShow:IsOn() and ui.trailRecord:GetText() == "Record a trail")
+
+    -- record one: east along the top, then down the right (round a hill in the middle)
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.3, 0.3
+    OpenWorldMap(E)
+    Click(ui.trailRecord)
+    check(GP:IsRecording() and logHas("recording a trail in Elwynn Forest"), "recording")
+    check(ui.trailRecord:GetText() == "Stop recording", "the button stops it")
+    local function Walk(x, y)
+        PLAYER.x, PLAYER.y = x, y
+        Tick(GP.TRAIL_TICK)
+    end
+    for k = 1, 40 do Walk(0.3 + k * 0.01, 0.3) end   -- 16 yards a step
+    check(#GP.recording.pts == 82, "a point each step")
+    Walk(0.7 + 2 / 1600, 0.3)
+    check(#GP.recording.pts == 82, "not when you've moved less than " .. GP.TRAIL_STEP .. " yards")
+    for k = 1, 40 do Walk(0.7, 0.3 + k * 0.01) end
+    check(#Shown(GP.provider.pin.trail) > 50, "drawn on the world map as you go")
+    SlashCmdList.GATHERPATHFOREVER("trail")
+    check(not GP:IsRecording(), "/gpf trail stops it")
+    local list = GP:Trails(E)
+    check(#list == 1 and #list[1] == 6, "saved with only the points it needs: start, corner, end")
+    check(near(list[1][3], 0.7) and near(list[1][4], 0.3), "the corner is kept")
+    check(logHas("trail saved in Elwynn Forest, about 1,066 yards") and logHas("worked out again to follow it"), "chat says so")
+    check(GP:Busy() or #(GP.queue or {}) > 0, "the zone's routes are worked out again")
+    RunJobs()
+    check(hasPoint(r1, 0.7, 0.3), "the route now goes round by the trail")
+    check(GP:NodeCount(r1) > 3 and GP:RouteNodes(r1) == 3 and r1.length > straight, "with a bend, still three nodes, longer")
+    check(ui.trailRows[1]:IsShown() and ui.trailRows[1].text:GetText():find("Trail 1", 1, true)
+        and ui.trailRows[1].text:GetText():find("about 1,066 yards", 1, true), "listed with its length")
+    check(#Shown(GP.provider.pin.trail) == 2, "drawn on the world map")
+    Click(ui.trailShow)
+    check(not GP.db.trailShow and #Shown(GP.provider.pin.trail) == 0, "or not")
+    Click(ui.trailShow)
+
+    -- a portal, a flight, another zone: new pieces; too short: not kept
+    GP:StartTrail()
+    for k = 1, 10 do Walk(0.5 + k * 0.005, 0.5) end
+    Walk(0.1, 0.9)                                     -- a portal
+    for k = 1, 10 do Walk(0.1 + k * 0.005, 0.9) end
+    UnitOnTaxi = function() return true end
+    Walk(0.2, 0.9)
+    UnitOnTaxi = nil
+    Walk(0.21, 0.9)                                    -- too short to keep
+    GP:StopTrail()
+    check(#GP:Trails(E) == 3 and logHas("2 trails saved in Elwynn Forest"), "a portal splits it in two")
+    RunJobs()
+    GP:StartTrail()
+    Walk(0.5, 0.5)
+    SlashCmdList.GATHERPATHFOREVER("trail stop")
+    check(#GP:Trails(E) == 3 and logHas("trail not kept"), "standing still keeps nothing")
+    SlashCmdList.GATHERPATHFOREVER("trail stop")
+    check(logHas("not recording a trail"), "nothing to stop")
+    SlashCmdList.GATHERPATHFOREVER("trail start")
+    for k = 1, 10 do Walk(0.5, 0.5 + k * 0.01) end
+    PLAYER.map, PLAYER.x, PLAYER.y = W, 0.5, 0.5
+    Tick(GP.TRAIL_TICK)
+    for k = 1, 10 do Walk(0.5, 0.5 + k * 0.01) end
+    check(GP.recording.mapID == W, "following you into the next zone")
+    PLAYER.map = nil
+    Tick(GP.TRAIL_TICK)
+    check(GP:IsRecording(), "nowhere on a map (an instance): it waits")
+    PLAYER.map = W
+    FireEvent("PLAYER_LOGOUT")
+    check(not GP:IsRecording() and #GP:Trails(E) == 4 and #GP:Trails(W) == 1, "logging out keeps what you walked, per zone")
+    RunJobs()
+    PLAYER.map, PLAYER.x, PLAYER.y = nil, 0.5, 0.5
+    check(not GP:StartTrail() and logHas("can't tell where you are"), "not where there's no map")
+    PLAYER.map = E
+    check(type(GatherPathForever_ToggleTrail) == "function" and BINDING_NAME_GATHERPATHFOREVER_TRAIL, "a key binding")
+    GatherPathForever_ToggleTrail()
+    check(GP:IsRecording())
+    GatherPathForever_ToggleTrail()
+    check(not GP:IsRecording())
+
+    -- saved data
+    GatherPathForeverDB.trails[99] = { { 0.1 }, "junk", { 0.1, 0.1, "x", 0.3 } }
+    GatherPathForeverDB.trails.junk = { { 0.1, 0.1, 0.2, 0.1 } }
+    GP:LoadSettings()
+    check(#GP:Trails(E) == 4 and GP.db.trails[99] == nil and GP.db.trails.junk == nil, "trails come back, junk doesn't")
+
+    -- Delete
+    GP.db.trails[W] = nil
+    while #GP:Trails(E) > 1 do GP:DeleteTrail(E, 2); RunJobs() end
+    GP:OpenConfig("trails")
+    Click(ui.trailRows[1].del)
+    check(GP.confirmWindow:IsShown())
+    Click(GP.confirmWindow.yes)
+    check(#GP:Trails(E) == 0 and GP.db.trails[E] == nil, "deleted")
+    RunJobs()
+    check(GP:NodeCount(r1) == 3 and not hasPoint(r1, 0.7, 0.3), "and the route goes straight again")
+    check(not ui.trailRows[1]:IsShown() and ui.trailEmpty:GetText():find("No trails", 1, true))
+    r1.points, r1.nodes, r1.length, r1.kinds, r1.sight = kept.points, kept.nodes, kept.length, kept.kinds, kept.sight
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.5
     GP:OpenConfig("routes")
 end
 
