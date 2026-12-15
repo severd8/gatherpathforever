@@ -584,6 +584,352 @@ function Trails:Path(a, b)
     return out
 end
 
+---------------------------------------------------------------------------
+-- Terrain (since 1.23.0): walking grids made from the game's own terrain
+-- (tools/terrain), so legs go round mountains, cliffs and lakes instead of
+-- straight over them. The world is cut into cells about 8 yards across; a
+-- cell knows which of its 8 neighbours you can walk to, and whether it is
+-- water (swimming) or steep. Distances are worked out by Dijkstra over the
+-- cells, out to TERRAIN_REACH yards from a point ("a field", a few kept at
+-- a time). Further than that, or where there's no grid, a leg counts as
+-- straight (or round taboo areas: `base`) at TERRAIN_FAR a yard on top of
+-- the reach, so it is only used when nothing nearer will do.
+---------------------------------------------------------------------------
+local TERRAIN_REACH = 800   -- yards a field reaches
+local TERRAIN_FAR = 2      -- each straight yard past the reach costs this many
+local TERRAIN_SNAP = 3     -- cells a point looks round for walkable ground
+local TERRAIN_FIELDS = 24  -- fields kept
+local WATER_COST = 2       -- a yard swum costs this many
+local STEEP_COST = 1.5     -- a yard of steep ground costs this many
+local ROOT2 = sqrt(2)
+O.TERRAIN_REACH, O.TERRAIN_FAR, O.WATER_COST = TERRAIN_REACH, TERRAIN_FAR, WATER_COST
+
+local B64 = {}
+do
+    local abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for i = 1, 64 do B64[abc:byte(i)] = i - 1 end
+end
+
+-- One map tile's string as a list of 64 x 64 cell codes (row by row)
+function O.DecodeTile(s, size)
+    local out, n, i, len = {}, 0, 1, #s
+    local byte = string.byte
+    while i <= len do
+        local c = byte(s, i)
+        if c == 33 then   -- '!': a run
+            local run = B64[byte(s, i + 1)] * 64 + B64[byte(s, i + 2)] + 4
+            local code = B64[byte(s, i + 3)]
+            for k = n + 1, n + run do out[k] = code end
+            n = n + run
+            i = i + 4
+        else
+            n = n + 1
+            out[n] = B64[c]
+            i = i + 1
+        end
+    end
+    local want = size * size
+    if n ~= want then return nil end
+    return out
+end
+
+local Terrain = {}
+Terrain.__index = Terrain
+
+-- The walking grid of one map (data: { cells, tile, tiles = { ["tx_ty"] = string } })
+-- for points in yards, where `xf` = { ox, oy, sx, sy } turns yards into
+-- cells: cell x = ox + x * sx, cell y = oy + y * sy. On top of `base`
+-- (taboo areas, or nil). nil without a usable grid: then just `base`.
+function O.Terrain(data, xf, base)
+    if type(data) ~= "table" or type(data.tiles) ~= "table" or not xf then return base end
+    local size = data.cells or 64
+    local cell = (data.tile or 1600 / 3) / size
+    return setmetatable({ base = base, data = data, size = size, cell = cell, xf = xf,
+        decoded = {}, fields = {}, order = {}, pair = {}, snaps = {}, taboo = {} }, Terrain)
+end
+
+-- The code of cell (gx, gy): links (1 E, 2 S, 4 SE, 8 SW), 16 water, 32 steep
+function Terrain:Code(gx, gy)
+    local size = self.size
+    local tx, ty = math.floor(gx / size), math.floor(gy / size)
+    local key = tx * 4096 + ty
+    local codes = self.decoded[key]
+    if codes == nil then
+        local s = self.data.tiles[tx .. "_" .. ty]
+        codes = s and O.DecodeTile(s, size) or false
+        self.decoded[key] = codes
+    end
+    if not codes then return 0 end
+    return codes[(gy - ty * size) * size + (gx - tx * size) + 1] or 0
+end
+
+-- Yards <-> cells (fractional)
+function Terrain:ToCell(p)
+    local xf = self.xf
+    return xf[1] + p[1] * xf[3], xf[2] + p[2] * xf[4]
+end
+function Terrain:ToYards(fx, fy)
+    local xf = self.xf
+    return (fx - xf[1]) / xf[3], (fy - xf[2]) / xf[4]
+end
+
+local DX = { 1, 0, 1, -1, -1, 0, -1, 1 }
+local DY = { 0, 1, 1, 1, 0, -1, -1, -1 }
+
+-- Can you walk from cell (gx, gy) to its neighbour in direction d (1-8:
+-- E, S, SE, SW, W, N, NW, NE)? The link is kept by whichever of the two
+-- cells is further west/north.
+function Terrain:Linked(gx, gy, d)
+    if d <= 4 then
+        local bit = 2 ^ (d - 1)
+        return self:Code(gx, gy) % (bit * 2) >= bit
+    end
+    local bit = 2 ^ (d - 5)
+    return self:Code(gx + DX[d], gy + DY[d]) % (bit * 2) >= bit
+end
+
+-- Is the cell inside a taboo area (base)?
+function Terrain:Taboo(gx, gy)
+    if not self.base then return false end
+    local id = gy * 4096 + gx
+    local t = self.taboo[id]
+    if t == nil then
+        local x, y = self:ToYards(gx + 0.5, gy + 0.5)
+        t = self.base:Inside({ x, y })
+        self.taboo[id] = t
+    end
+    return t
+end
+
+-- What a yard of walking into cell (gx, gy) costs
+function Terrain:Mult(gx, gy)
+    local c = self:Code(gx, gy)
+    if c >= 32 then return STEEP_COST end
+    if c >= 16 then return WATER_COST end
+    return 1
+end
+
+local function HasLink(code) return code % 16 > 0 end
+
+-- The walkable cell a point stands on (or the nearest one within
+-- TERRAIN_SNAP cells), as id, gx, gy and the yards from the point to it;
+-- nil when there's none
+function Terrain:Snap(p)
+    local fx, fy = self:ToCell(p)
+    local key = math.floor(fx * 4) * 1e6 + math.floor(fy * 4)
+    local s = self.snaps[key]
+    if s == nil then
+        s = false
+        local cx, cy = math.floor(fx), math.floor(fy)
+        local best = HUGE
+        for r = 0, TERRAIN_SNAP do
+            for gy = cy - r, cy + r do
+                for gx = cx - r, cx + r do
+                    if math.max(math.abs(gx - cx), math.abs(gy - cy)) == r then
+                        local walk = HasLink(self:Code(gx, gy))
+                        if not walk then
+                            -- linked from the west or north only
+                            for d = 5, 8 do if self:Linked(gx, gy, d) then walk = true; break end end
+                        end
+                        if walk and not self:Taboo(gx, gy) then
+                            local dx, dy = gx + 0.5 - fx, gy + 0.5 - fy
+                            local d = sqrt(dx * dx + dy * dy)
+                            if d < best then best, s = d, { gy * 4096 + gx, gx, gy, d * self.cell } end
+                        end
+                    end
+                end
+            end
+            if s then break end
+        end
+        self.snaps[key] = s
+    end
+    if not s then return nil end
+    return s[1], s[2], s[3], s[4]
+end
+
+-- Dijkstra from one cell out to TERRAIN_REACH yards: cell id -> yards
+function Terrain:Field(id)
+    local f = self.fields[id]
+    if f then return f end
+    local limit = TERRAIN_REACH
+    local cellYd = self.cell
+    local dist = { [id] = 0 }
+    local hc, hv = { 0 }, { id }   -- heap of costs and cells
+    local n = 1
+    local work = 0
+    while n > 0 do
+        local c, u = hc[1], hv[1]
+        -- pop
+        hc[1], hv[1] = hc[n], hv[n]
+        hc[n], hv[n] = nil, nil
+        n = n - 1
+        local i = 1
+        while true do
+            local l, r, m = 2 * i, 2 * i + 1, i
+            if l <= n and hc[l] < hc[m] then m = l end
+            if r <= n and hc[r] < hc[m] then m = r end
+            if m == i then break end
+            hc[m], hc[i] = hc[i], hc[m]
+            hv[m], hv[i] = hv[i], hv[m]
+            i = m
+        end
+        if c <= dist[u] then
+            local gx, gy = u % 4096, math.floor(u / 4096)
+            for d = 1, 8 do
+                if self:Linked(gx, gy, d) then
+                    local vx, vy = gx + DX[d], gy + DY[d]
+                    if not self:Taboo(vx, vy) then
+                        local nc = c + (DX[d] ~= 0 and DY[d] ~= 0 and ROOT2 or 1) * cellYd * self:Mult(vx, vy)
+                        local v = vy * 4096 + vx
+                        if nc <= limit and nc < (dist[v] or HUGE) then
+                            dist[v] = nc
+                            -- push
+                            n = n + 1
+                            local j = n
+                            hc[j], hv[j] = nc, v
+                            while j > 1 do
+                                local p = math.floor(j / 2)
+                                if hc[p] <= hc[j] then break end
+                                hc[p], hc[j] = hc[j], hc[p]
+                                hv[p], hv[j] = hv[j], hv[p]
+                                j = p
+                            end
+                        end
+                    end
+                end
+            end
+            work = work + 8
+            if work >= 2000 then Step(work); work = 0 end
+        end
+    end
+    -- keep the last few
+    local order = self.order
+    order[#order + 1] = id
+    self.fields[id] = dist
+    if #order > TERRAIN_FIELDS then
+        self.fields[table.remove(order, 1)] = nil
+    end
+    return dist
+end
+
+-- What a leg costs when the grid can't say: straight (or round taboo
+-- areas), past the reach
+function Terrain:Far(a, b)
+    local d = self.base and self.base:Dist(a, b) or Euclid(a, b)
+    return TERRAIN_REACH + d * TERRAIN_FAR
+end
+
+function Terrain:Inside(p)
+    return (self.base ~= nil and self.base:Inside(p)) or false
+end
+
+-- Is there no walk along the straight line a-b, cell to linked cell?
+function Terrain:Blocked(a, b)
+    if self.base and self.base:Blocked(a, b) then return true end
+    return not self:Sight(a, b)
+end
+
+-- Can you walk the straight line from a to b (every cell it passes linked
+-- to the next)? Points off the grid count as seeing everything.
+function Terrain:Sight(a, b)
+    local ax, ay = self:ToCell(a)
+    local bx, by = self:ToCell(b)
+    local cx, cy = math.floor(ax), math.floor(ay)
+    local ex, ey = math.floor(bx), math.floor(by)
+    if not HasLink(self:Code(cx, cy)) and not HasLink(self:Code(ex, ey)) then return true end
+    local steps = math.ceil(math.max(math.abs(bx - ax), math.abs(by - ay)) * 2)
+    for k = 1, steps do
+        local t = k / steps
+        local nx, ny = math.floor(ax + (bx - ax) * t), math.floor(ay + (by - ay) * t)
+        if nx ~= cx or ny ~= cy then
+            local dx, dy = nx - cx, ny - cy
+            if math.abs(dx) > 1 or math.abs(dy) > 1 then return false end
+            local dir
+            for d = 1, 8 do if DX[d] == dx and DY[d] == dy then dir = d; break end end
+            if not self:Linked(cx, cy, dir) then return false end
+            cx, cy = nx, ny
+        end
+    end
+    return true
+end
+
+-- Yards (weighted for water and steep ground) to walk from a to b
+function Terrain:Dist(a, b)
+    local ia, ax, ay, sa = self:Snap(a)
+    local ib, bx, by, sb = self:Snap(b)
+    if not ia or not ib then return self:Far(a, b) end
+    if ia == ib then return Euclid(a, b) end
+    local row = self.pair[ia]
+    if row and row[ib] then return row[ib] + sa + sb end
+    local f = self.fields[ia] or self.fields[ib]
+    local other = self.fields[ia] and ib or ia
+    if not f then
+        -- not too far to be worth a field?
+        local dx, dy = (ax - bx) * self.cell, (ay - by) * self.cell
+        if dx * dx + dy * dy > TERRAIN_REACH * TERRAIN_REACH then return self:Far(a, b) end
+        f = self:Field(ia)
+        other = ib
+    end
+    local d = f[other]
+    if not d then return self:Far(a, b) end
+    if not row then row = {}; self.pair[ia] = row end
+    row[ib] = d
+    local back = self.pair[ib]
+    if not back then back = {}; self.pair[ib] = back end
+    back[ia] = d
+    return d + sa + sb
+end
+
+-- The points a leg from a to b bends at, in order (yards): along the cells
+-- of the cheapest walk, straightened where the walk can go straight
+function Terrain:Path(a, b)
+    local ia, ax, ay = self:Snap(a)
+    local ib, bx, by = self:Snap(b)
+    if not ia or not ib or ia == ib then return self.base and self.base:Path(a, b) or {} end
+    local f = self.fields[ib] or self:Field(ib)
+    if not f[ia] then return self.base and self.base:Path(a, b) or {} end
+    -- walk downhill from a to b over b's field
+    local cells = { { ax, ay } }
+    local gx, gy = ax, ay
+    local guard = 10000
+    while (gx ~= bx or gy ~= by) and guard > 0 do
+        guard = guard - 1
+        local here = f[gy * 4096 + gx]
+        local best, bnx, bny = here, nil, nil
+        for d = 1, 8 do
+            if self:Linked(gx, gy, d) then
+                local nx, ny = gx + DX[d], gy + DY[d]
+                local v = f[ny * 4096 + nx]
+                if v and v < best then best, bnx, bny = v, nx, ny end
+            end
+        end
+        if not bnx then break end
+        gx, gy = bnx, bny
+        cells[#cells + 1] = { gx, gy }
+    end
+    -- straighten: keep a cell only where the line from the last kept point can't see past it
+    local pts = {}
+    for i, c in ipairs(cells) do
+        local x, y = self:ToYards(c[1] + 0.5, c[2] + 0.5)
+        pts[i] = { x, y }
+    end
+    pts[1] = { a[1], a[2] }
+    pts[#pts + 1] = { b[1], b[2] }
+    local out = {}
+    local from = pts[1]
+    local i = 2
+    while i < #pts do
+        if not self:Sight(from, pts[i + 1]) then
+            out[#out + 1] = pts[i]
+            from = pts[i]
+        end
+        i = i + 1
+        Step(1)
+    end
+    return out
+end
+O.TerrainMeta = Terrain
+
 -- Douglas-Peucker: the points of a line (flat { x, y, ... }) that keep it
 -- within `tolerance` yards of where it was; first and last always kept
 function O.Simplify(xy, tolerance)

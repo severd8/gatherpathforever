@@ -424,6 +424,116 @@ do
 end
 
 ---------------------------------------------------------------------------
+STEP("terrain grids in the solver")
+do
+    local B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local function enc(codes)
+        local out, i = {}, 1
+        while i <= #codes do
+            local j = i
+            while j <= #codes and codes[j] == codes[i] do j = j + 1 end
+            local run = j - i
+            local ch = B:sub(codes[i] + 1, codes[i] + 1)
+            if run >= 4 then
+                local r = run - 4
+                out[#out + 1] = "!" .. B:sub(math.floor(r / 64) + 1, math.floor(r / 64) + 1) .. B:sub(r % 64 + 1, r % 64 + 1) .. ch
+            else
+                out[#out + 1] = ch:rep(run)
+            end
+            i = j
+        end
+        return table.concat(out)
+    end
+    -- one 64 x 64 tile, cells 8.33 yd; walk(x, y) says where you can stand
+    local function grid(walk, water)
+        local codes = {}
+        local function w(x, y) return x >= 0 and y >= 0 and x < 64 and y < 64 and walk(x, y) end
+        for y = 0, 63 do
+            for x = 0, 63 do
+                local c = 0
+                if w(x, y) then
+                    if w(x + 1, y) then c = c + 1 end
+                    if w(x, y + 1) then c = c + 2 end
+                    if w(x + 1, y + 1) and w(x + 1, y) and w(x, y + 1) then c = c + 4 end
+                    if w(x - 1, y + 1) and w(x - 1, y) and w(x, y + 1) then c = c + 8 end
+                    if water and water(x, y) then c = c + 16 end
+                end
+                codes[#codes + 1] = c
+            end
+        end
+        return { cells = 64, tile = 1600 / 3, tiles = { ["0_0"] = enc(codes) } }, codes
+    end
+    local cell = 1600 / 3 / 64
+    local xf = { 0, 0, 1 / cell, 1 / cell }
+    local function at(cx, cy) return { (cx + 0.5) * cell, (cy + 0.5) * cell } end
+
+    local open, codes = grid(function() return true end)
+    local dec = O.DecodeTile(open.tiles["0_0"], 64)
+    check(dec and #dec == 4096, "a tile decodes to 64 x 64 cells")
+    for i = 1, 4096 do check(dec[i] == codes[i], "every cell's code comes back") end
+    check(O.DecodeTile("!AAP", 64) == nil, "a tile of the wrong size is turned down")
+    check(O.Terrain(nil, xf) == nil, "no grid: nothing")
+
+    local T = O.Terrain(open, xf)
+    local a, b = at(10, 20), at(40, 20)
+    local d = T:Dist(a, b)
+    check(math.abs(d - O.Euclid(a, b)) < 1, "open ground: as the crow flies (" .. d .. ")")
+    check(#T:Path(a, b) == 0, "open ground: a straight leg")
+    check(T:Dist(a, b) == d and T:Dist(b, a) == d, "the same both ways, and kept")
+    local diag = T:Dist(at(10, 10), at(40, 30))
+    local e = O.Euclid(at(10, 10), at(40, 30))
+    check(diag >= e - 1 and diag <= e * 1.09, "open ground at a slant: close to straight (" .. diag .. " vs " .. e .. ")")
+
+    -- a cliff at x = 30 from the top down to y = 35: the way round is under it
+    local cliff = grid(function(x, y) return not (x == 30 and y <= 35) end)
+    local C = O.Terrain(cliff, xf)
+    local dc = C:Dist(a, b)
+    check(dc > O.Euclid(a, b) * 1.5 and dc < O.TERRAIN_REACH, "a cliff in the way: the walk goes round (" .. dc .. ")")
+    check(C:Blocked(a, b) and not C:Blocked(a, at(25, 20)), "no walking through the cliff, fine on this side")
+    local bends = C:Path(a, b)
+    check(#bends >= 1, "the leg bends round the cliff")
+    local prev = a
+    for _, p in ipairs(bends) do
+        check(C:Sight(prev, p), "every stretch of the leg can be walked")
+        prev = p
+    end
+    check(C:Sight(prev, b), "and the last one too")
+    local low = false
+    for _, p in ipairs(bends) do if p[2] >= 35 * cell then low = true end end
+    check(low, "it goes round the bottom of the cliff")
+
+    -- a node on the cliff itself (no ground): the nearest ground counts
+    local onCliff = at(30, 20)
+    check(C:Dist(onCliff, at(29, 20)) < 2 * cell, "a node just off the grid snaps to the ground next to it")
+
+    -- far apart (past the reach): straight, at a cost that keeps it last choice
+    local walled = grid(function(x, y) return x ~= 30 end)
+    local Wd = O.Terrain(walled, xf)
+    local far = Wd:Dist(a, b)
+    check(far >= O.TERRAIN_REACH, "no way across at all: past the reach (" .. far .. ")")
+
+    -- water costs more
+    local lake = grid(function() return true end, function(x) return x >= 20 and x <= 29 end)
+    local L = O.Terrain(lake, xf)
+    local swim = L:Dist(a, b)
+    check(swim > d + 9 * cell * 0.9, "a lake on the way costs more (" .. swim .. ")")
+
+    -- the solver keeps to one side of the cliff before crossing
+    local pts = { at(10, 5), at(40, 5), at(10, 15), at(40, 15) }
+    O.SetWalls(C)
+    local tour = O.Solve(pts)
+    O.SetWalls(nil)
+    local function pos(i) for k, v in ipairs(tour) do if v == i then return k end end end
+    local function nextTo(i, j) local d2 = math.abs(pos(i) - pos(j)); return d2 == 1 or d2 == 3 end
+    check(nextTo(1, 3) and nextTo(2, 4), "both nodes this side of the cliff, then both on the other")
+
+    -- taboo areas still count on top of the grid
+    local box = O.Walls({ { 15 * cell, 0, 25 * cell, 0, 25 * cell, 40 * cell, 15 * cell, 40 * cell } })
+    local TB = O.Terrain(open, xf, box)
+    check(TB:Inside(at(20, 20)) and not TB:Inside(at(5, 5)), "inside a taboo area is inside")
+    check(TB:Dist(a, b) > d * 1.3, "a taboo area in the way: the walk goes round it (" .. TB:Dist(a, b) .. ")")
+end
+
 STEP("load with GatherMate2")
 local E, W = 1429, 1436
 local gm = FakeGatherMate({

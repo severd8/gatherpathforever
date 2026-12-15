@@ -17,7 +17,8 @@
 //   1 link east, 2 link south, 4 link south-east, 8 link south-west,
 //   16 water (swimming), 32 steep ground
 // Each map tile is a string of 64 x 64 codes, row by row (north to south,
-// west to east), with runs of 4 or more written as '!' <count - 4> <code>.
+// west to east), with runs of 4 or more written as '!' <count - 4, two B64
+// characters, high first> <code>.
 //
 // Build:  g++ -O2 -std=c++17 -o bake_grid bake_grid.cpp
 //           $TC/dep/recastnavigation/Detour/Source/*.cpp
@@ -260,9 +261,9 @@ int main(int argc, char** argv)
         for (size_t i = 0; i < raw.size();)
         {
             size_t j = i;
-            while (j < raw.size() && raw[j] == raw[i] && j - i < 67) ++j;
+            while (j < raw.size() && raw[j] == raw[i]) ++j;
             size_t run = j - i;
-            if (run >= 4) { enc += '!'; enc += B64[run - 4]; enc += raw[i]; }
+            if (run >= 4) { enc += '!'; enc += B64[(run - 4) / 64]; enc += B64[(run - 4) % 64]; enc += raw[i]; }
             else enc.append(raw, i, run);
             i = j;
         }
