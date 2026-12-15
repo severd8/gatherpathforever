@@ -12,6 +12,9 @@
 
 Theme.lua
 Optimize.lua
+Terrain\Map0.lua
+Terrain\Map1.lua
+Terrain\Map2991.lua
 Core.lua
 Pin.xml
 Options.lua

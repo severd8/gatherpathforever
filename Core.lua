@@ -58,6 +58,7 @@ GP.DEFAULTS = {
     hudMine = true,        -- ...only herbs if you know Herbalism, only ore if you know Mining (both or neither: both)
     tabooShow = true,      -- taboo areas drawn (red, hatched) on the world map
     trailShow = true,      -- recorded trails drawn on the world map
+    terrain = true,        -- routes walk round mountains, cliffs and lakes (Terrain/Map*.lua walking grids)
     autoAdd = true,        -- nodes GatherMate2 finds later join the routes they belong to
     minimapButton = true,
     minimapAngle = 200,
@@ -611,12 +612,52 @@ end
 -- taboo areas, or just the taboo areas, or nil. Kept until either changes.
 local netCache = {}
 GP.trailVersion = 0
+
+-- The walking grid of a map's continent (Terrain/Map*.lua) and how the map's
+-- yards line up with its cells, or nil. The grids count cells east and south
+-- from the far north-west of the continent (TILE / 64 yards each); the world's
+-- x runs north and y west. Cached.
+local TERRAIN_TILE = 1600 / 3
+local terrainCache = {}
+function GP:TerrainFor(mapID)
+    local c = terrainCache[mapID]
+    if c ~= nil then return c or nil end
+    local all = ns.TerrainData
+    if not (all and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
+    terrainCache[mapID] = false
+    local ia, a = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(0, 0))
+    local ib, b = C_Map.GetWorldPosFromMapPos(mapID, CreateVector2D(1, 1))
+    if not (a and b and ia and ia == ib and all[ia]) then return nil end
+    local data = all[ia]
+    local cell = (data.tile or TERRAIN_TILE) / (data.cells or 64)
+    local origin = 32 * (data.tile or TERRAIN_TILE)
+    local ax, ay = a:GetXY()
+    local bx, by = b:GetXY()
+    local w, h = Yards(mapID)
+    if ax == bx or ay == by then return nil end
+    -- cell x = (origin - world y) / cell, world y going from ay (map x 0) to by (map x 1)
+    local xf = { (origin - ay) / cell, (origin - ax) / cell, -(by - ay) / (w * cell), -(bx - ax) / (h * cell) }
+    c = { data = data, xf = xf, continent = ia }
+    terrainCache[mapID] = c
+    return c
+end
+
 local function NetFor(mapID)
     local walls = WallsFor(mapID)
+    local ground = GP.db.terrain and GP:TerrainFor(mapID)
     local list = GP.db.trails[mapID]
-    if not list or #list == 0 then return walls end
+    local hasTrails = list and #list > 0
+    if not hasTrails and not ground then return walls end
     local c = netCache[mapID]
-    if c and c.taboo == GP.tabooVersion and c.trail == GP.trailVersion then return c.net end
+    if c and c.taboo == GP.tabooVersion and c.trail == GP.trailVersion and c.ground == (ground and true or false) then
+        return c.net
+    end
+    local base = walls
+    if ground then base = O.Terrain(ground.data, ground.xf, walls) end
+    if not hasTrails then
+        netCache[mapID] = { taboo = GP.tabooVersion, trail = GP.trailVersion, ground = ground and true or false, net = base }
+        return base
+    end
     local w, h = Yards(mapID)
     local lines = {}
     for i, xy in ipairs(list) do
@@ -624,8 +665,8 @@ local function NetFor(mapID)
         for k = 1, #xy, 2 do l[k], l[k + 1] = xy[k] * w, xy[k + 1] * h end
         lines[i] = l
     end
-    local net = O.Trails(lines, walls)
-    netCache[mapID] = { taboo = GP.tabooVersion, trail = GP.trailVersion, net = net }
+    local net = O.Trails(lines, base)
+    netCache[mapID] = { taboo = GP.tabooVersion, trail = GP.trailVersion, ground = ground and true or false, net = net }
     return net
 end
 GP.NetFor = NetFor
@@ -756,6 +797,47 @@ function GP:ToggleTrail()
 end
 
 -- Deletes a trail; the routes on that map are worked out again without it
+-- /gpf terrain: is there a grid for your zone, and what's under your feet
+function GP:TerrainReport()
+    local mapID = self:PlayerMap()
+    local state = self.db.terrain and "on" or "|cffff5050off|r"
+    local g = mapID and self:TerrainFor(mapID)
+    if not g then
+        Print(("going round mountains is %s. There's no map of the land for %s, so routes there go straight.")
+            :format(state, mapID and self:MapName(mapID) or "where you are"))
+        return
+    end
+    local x, y = PlayerPos(mapID)
+    local w, h = Yards(mapID)
+    local where = "can't tell where you are"
+    if x then
+        local net = O.Terrain(g.data, g.xf)
+        local p = { x * w, y * h }
+        local id, gx, gy, off = net:Snap(p)
+        local fx, fy = net:ToCell(p)
+        if id then
+            where = (gx == floor(fx) and gy == floor(fy)) and ("you're on walkable ground (cell %d, %d)"):format(gx, gy)
+                or ("the nearest walkable ground is %d yards away"):format(max(1, floor(off + 0.5)))
+        else
+            where = "there's no walkable ground on the map where you stand"
+        end
+    end
+    Print(("going round mountains is %s. %s has a map of the land (continent %d): %s.")
+        :format(state, self:MapName(mapID), g.continent, where))
+end
+
+-- Routes follow the land (the walking grids) or not. Every route on a map
+-- that has a grid is worked out again.
+function GP:SetTerrain(on)
+    on = on and true or false
+    if (self.db.terrain and true or false) == on then return end
+    self.db.terrain = on
+    self:Changed()
+    for _, m in ipairs(self:RouteZones()) do
+        if self:TerrainFor(m) then self:RebuildZone(m) end
+    end
+end
+
 function GP:DeleteTrail(mapID, index)
     local list = self.db.trails[mapID]
     if not (list and list[index]) then return false end
@@ -866,6 +948,7 @@ local function Build(route)
         stops = O.Expand(O.Shortcut(pts, route.sight or 0))
     end
     O.SetWalls(nil)
+    if walls and walls.Rest then walls:Rest() end   -- the grid's big tables can go
     route.allNodes = maxLen and all or nil   -- timed run: how many there were to pick from
     local flat = {}
     for _, p in ipairs(stops) do
@@ -3437,6 +3520,8 @@ local function Help()
     print("  |cffffd100/gpf skipped|r  the nodes on your skip list")
     print("  |cffffd100/gpf tomtom|r  turn the TomTom waypoint on or off")
     print("  |cffffd100/gpf trail|r  start or stop recording a trail for your routes to follow")
+    print("  |cffffd100/gpf terrain|r  is there a map of the land for your zone, and can you walk where you stand "
+        .. "(|cffffd100/gpf terrain on|r / |cffffd100off|r: routes go round mountains, or straight)")
     print("  |cffffd100/gpf start|r  start the route you're on from the stop ahead of you, the way you're facing")
     print("  |cffffd100/gpf stats|r  nodes (and gold, with a price addon) gathered on the routes in your zone: "
         .. "this session and your best run")
@@ -3472,6 +3557,12 @@ SlashCmdList.GATHERPATHFOREVER = function(msg)
         else
             GP:ToggleTrail()
         end
+    elseif cmd == "terrain" or cmd == "land" then
+        local arg = (msg or ""):lower():match("^%s*%S+%s+(%S+)")
+        if arg == "on" or arg == "off" then
+            GP:SetTerrain(arg == "on")
+        end
+        GP:TerrainReport()
     elseif cmd == "hud" then
         -- "/gpf hud" switches it; "/gpf hud on" and "/gpf hud off" set it (for macros)
         local arg = (msg or ""):lower():match("^%s*%S+%s+(%S+)")

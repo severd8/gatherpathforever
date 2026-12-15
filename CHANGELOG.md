@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.0
+
+- **Routes go round mountains, cliffs and lakes.** GatherPath now comes with maps of the land of **Eastern Kingdoms**, **Kalimdor** and **Zephras Isle**, made from the game's own terrain. A route between two nodes follows the ground you can really walk or ride, round a mountain, along the foot of a cliff, or round a lake instead of swimming across it, and the line on the map bends to match. The route order counts the real distance too, so nodes on the far side of a ridge no longer look closer than they are. Every route is worked out again the first time you rebuild it.
+- It's on to start. Switch it off with **Go round mountains, cliffs and lakes** on the **Trails** tab, or type **/gpf terrain off**, to get straight lines again. **/gpf terrain** tells you whether your zone has a map of the land and whether it thinks you can walk where you stand.
+- Recorded trails and taboo areas still work on top of it, for anywhere the map of the land gets wrong.
+- Routes take a little longer to work out, and have more bends on the map. Thanks to Enel300 for the idea.
+
 ## 1.22.0
 
 - **Recorded trails**: routes can now follow the way you really walk instead of a straight line over hills, through trees or up a cliff. The game doesn't tell addons where the ground is passable, so you show it once: open the new **Trails** tab and click **Record a trail** (or type **/gpf trail**, or set a key for it in Key Bindings, AddOns), then walk or ride your loop along the roads and paths. Click **Stop recording** when you're done. Every route in that zone is worked out again to follow your trails, and only steps off them for nodes close by. Record as many as you like; where trails cross or come close they join up. Your trails show in orange on the world map, and the one you're recording draws as you go. A portal, a flight or another zone starts a new trail, and logging out while recording keeps what you walked. Thanks to Enel300 for the report.

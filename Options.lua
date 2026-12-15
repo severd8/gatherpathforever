@@ -745,9 +745,9 @@ local function BuildTrails(p)
     T.Tooltip(here, "My zone", "Pick the zone you're in.")
     refs.trailMyZone = here
 
-    T.Note(p, "The game doesn't tell addons where hills, trees and walls are, so a route's line can run "
-        .. "straight over a mountain. Record a trail: walk or ride the way you'd really go, then stop. "
-        .. "Routes in that zone then follow your trails, and only step off them for nodes close by.", 0, -34, PAGE_W)
+    T.Note(p, "GatherPath knows the land in Eastern Kingdoms, Kalimdor and Zephras Isle, so routes go round "
+        .. "mountains, cliffs and lakes. Where a route still goes the wrong way, record a trail: walk or ride "
+        .. "the way you'd really go, then stop. Routes in that zone then follow your trails.", 0, -34, PAGE_W)
 
     local rec = FlatButton(p, "Record a trail", 180, 24)
     rec:SetPoint("TOPLEFT", 0, -92)
@@ -770,7 +770,18 @@ local function BuildTrails(p)
         .. "The one you're recording is always shown.")
     refs.trailShow = show
 
-    local LIST_Y = -130
+    local land = T.LabeledSwitch(p, "Go round mountains, cliffs and lakes", 0, -130)
+    land:SetScript("OnClick", function(self)
+        GP:SetTerrain(not self:IsOn())
+        GP:RefreshConfig()
+    end)
+    T.Tooltip(land, "Go round mountains, cliffs and lakes", "Routes walk the land as it really is, from "
+        .. "GatherPath's built-in maps of Eastern Kingdoms, Kalimdor and Zephras Isle. Turn it off for "
+        .. "straight lines between nodes (your trails and taboo areas still count). Your routes there are "
+        .. "worked out again.")
+    refs.terrain = land
+
+    local LIST_Y = -164
     local holder = CreateFrame("Frame", nil, p)
     holder:SetPoint("TOPLEFT", 0, LIST_Y)
     holder:SetSize(PAGE_W, BODY_H + LIST_Y)
@@ -818,6 +829,7 @@ local function BuildTrails(p)
         zone.keys = TrailZoneChoices()
         zone:Refresh()
         show:SetOn(GP.db.trailShow)
+        land:SetOn(GP.db.terrain)
         rec:SetText(GP:IsRecording() and "Stop recording" or "Record a trail")
         local trails = trailZone and GP:Trails(trailZone) or {}
         for i, xy in ipairs(trails) do

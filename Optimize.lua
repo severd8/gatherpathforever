@@ -472,6 +472,8 @@ function O.Trails(lines, base)
 end
 
 function Trails:Inside(p) return self.base ~= nil and self.base:Inside(p) end
+function Trails:Prepare(points) if self.base and self.base.Prepare then self.base:Prepare(points) end end
+function Trails:Rest() if self.base and self.base.Rest then self.base:Rest() end end
 function Trails:Blocked(a, b) return self.base ~= nil and self.base:Blocked(a, b) end
 
 -- Yards (or the way's corners) straight from a to b, or round taboo areas
@@ -598,7 +600,7 @@ end
 local TERRAIN_REACH = 800   -- yards a field reaches
 local TERRAIN_FAR = 2      -- each straight yard past the reach costs this many
 local TERRAIN_SNAP = 3     -- cells a point looks round for walkable ground
-local TERRAIN_FIELDS = 24  -- fields kept
+local TERRAIN_FIELDS = 4   -- whole fields kept (for drawing legs)
 local WATER_COST = 2       -- a yard swum costs this many
 local STEEP_COST = 1.5     -- a yard of steep ground costs this many
 local ROOT2 = sqrt(2)
@@ -651,7 +653,8 @@ function O.Terrain(data, xf, base)
     local size = data.cells or 64
     local cell = (data.tile or 1600 / 3) / size
     return setmetatable({ base = base, data = data, size = size, cell = cell, xf = xf,
-        decoded = {}, fields = {}, order = {}, pair = {}, snaps = {}, taboo = {} }, Terrain)
+        decoded = {}, fields = {}, order = {}, pair = {}, snaps = {}, taboo = {}, memo = {},
+        interest = {}, interestN = 0, done = {} }, Terrain)
 end
 
 -- The code of cell (gx, gy): links (1 E, 2 S, 4 SE, 8 SW), 16 water, 32 steep
@@ -667,6 +670,22 @@ function Terrain:Code(gx, gy)
     end
     if not codes then return 0 end
     return codes[(gy - ty * size) * size + (gx - tx * size) + 1] or 0
+end
+
+-- The code of a cell by id (gy * 4096 + gx), remembered
+function Terrain:CodeId(id)
+    local c = self.memo[id]
+    if c == nil then
+        c = self:Code(id % 4096, math.floor(id / 4096))
+        self.memo[id] = c
+    end
+    return c
+end
+
+-- Points the solver works with: their cells are the ones a field notes
+-- distances to (see Field). Snapping a point makes its cell one of them.
+function Terrain:Prepare(points)
+    for _, p in ipairs(points) do self:Snap(p) end
 end
 
 -- Yards <-> cells (fractional)
@@ -748,24 +767,57 @@ function Terrain:Snap(p)
             if s then break end
         end
         self.snaps[key] = s
+        if s and not self.interest[s[1]] then
+            self.interestN = self.interestN + 1
+            self.interest[s[1]] = self.interestN
+        end
     end
     if not s then return nil end
     return s[1], s[2], s[3], s[4]
 end
 
--- Dijkstra from one cell out to TERRAIN_REACH yards: cell id -> yards
-function Terrain:Field(id)
+-- Dijkstra from one cell out to TERRAIN_REACH yards: cell id -> yards. The
+-- yards to every cell of interest (a point's, see Snap) it reaches are kept
+-- both ways in `pair`; the last few whole fields are kept for drawing legs.
+local OWN = { 1, 2, 4, 8 }           -- link bits a cell keeps for E, S, SE, SW
+local OFF = { 1, 4096, 4097, 4095 }  -- and the id steps to those neighbours
+function Terrain:Field(id, stop)
     local f = self.fields[id]
     if f then return f end
     local limit = TERRAIN_REACH
     local cellYd = self.cell
+    local diagYd = cellYd * ROOT2
+    local memo = self.memo
+    local base = self.base
     local dist = { [id] = 0 }
     local hc, hv = { 0 }, { id }   -- heap of costs and cells
     local n = 1
     local work = 0
+    local function code(v)
+        local c = memo[v]
+        if c == nil then c = self:CodeId(v) end
+        return c
+    end
+    local function relax(c, v, step)
+        if base and self:Taboo(v % 4096, math.floor(v / 4096)) then return end
+        local cv = code(v)
+        local nc = c + step * (cv >= 32 and STEEP_COST or (cv >= 16 and WATER_COST or 1))
+        if nc <= limit and nc < (dist[v] or HUGE) then
+            dist[v] = nc
+            n = n + 1
+            local j = n
+            hc[j], hv[j] = nc, v
+            while j > 1 do
+                local p = math.floor(j / 2)
+                if hc[p] <= hc[j] then break end
+                hc[p], hc[j] = hc[j], hc[p]
+                hv[p], hv[j] = hv[j], hv[p]
+                j = p
+            end
+        end
+    end
     while n > 0 do
         local c, u = hc[1], hv[1]
-        -- pop
         hc[1], hv[1] = hc[n], hv[n]
         hc[n], hv[n] = nil, nil
         n = n - 1
@@ -779,36 +831,39 @@ function Terrain:Field(id)
             hv[m], hv[i] = hv[i], hv[m]
             i = m
         end
+        if u == stop then return dist end   -- far enough for one leg's drawing
         if c <= dist[u] then
-            local gx, gy = u % 4096, math.floor(u / 4096)
-            for d = 1, 8 do
-                if self:Linked(gx, gy, d) then
-                    local vx, vy = gx + DX[d], gy + DY[d]
-                    if not self:Taboo(vx, vy) then
-                        local nc = c + (DX[d] ~= 0 and DY[d] ~= 0 and ROOT2 or 1) * cellYd * self:Mult(vx, vy)
-                        local v = vy * 4096 + vx
-                        if nc <= limit and nc < (dist[v] or HUGE) then
-                            dist[v] = nc
-                            -- push
-                            n = n + 1
-                            local j = n
-                            hc[j], hv[j] = nc, v
-                            while j > 1 do
-                                local p = math.floor(j / 2)
-                                if hc[p] <= hc[j] then break end
-                                hc[p], hc[j] = hc[j], hc[p]
-                                hv[p], hv[j] = hv[j], hv[p]
-                                j = p
-                            end
-                        end
-                    end
-                end
+            local own = code(u) % 16
+            -- the links this cell keeps: east, south, south-east, south-west
+            if own > 0 then
+                if own % 2 == 1 then relax(c, u + 1, cellYd) end
+                if own % 4 >= 2 then relax(c, u + 4096, cellYd) end
+                if own % 8 >= 4 then relax(c, u + 4097, diagYd) end
+                if own >= 8 then relax(c, u + 4095, diagYd) end
             end
+            -- and the ones its neighbours keep to it: west, north, north-west, north-east
+            local v = u - 1;    if code(v) % 2 == 1 then relax(c, v, cellYd) end
+            v = u - 4096;       if code(v) % 4 >= 2 then relax(c, v, cellYd) end
+            v = u - 4097;       if code(v) % 8 >= 4 then relax(c, v, diagYd) end
+            v = u - 4095;       if code(v) % 16 >= 8 then relax(c, v, diagYd) end
             work = work + 8
             if work >= 2000 then Step(work); work = 0 end
         end
     end
-    -- keep the last few
+    -- note the yards to every cell of interest it reached
+    local pair = self.pair
+    local row = pair[id]
+    if not row then row = {}; pair[id] = row end
+    for v in pairs(self.interest) do
+        local d = dist[v]
+        if d then
+            row[v] = d
+            local back = pair[v]
+            if not back then back = {}; pair[v] = back end
+            back[id] = d
+        end
+    end
+    self.done[id] = self.interestN
     local order = self.order
     order[#order + 1] = id
     self.fields[id] = dist
@@ -816,6 +871,11 @@ function Terrain:Field(id)
         self.fields[table.remove(order, 1)] = nil
     end
     return dist
+end
+
+-- Lets go of the whole fields (the distances between points are kept)
+function Terrain:Rest()
+    self.fields, self.order = {}, {}
 end
 
 -- What a leg costs when the grid can't say: straight (or round taboo
@@ -866,23 +926,19 @@ function Terrain:Dist(a, b)
     if not ia or not ib then return self:Far(a, b) end
     if ia == ib then return Euclid(a, b) end
     local row = self.pair[ia]
-    if row and row[ib] then return row[ib] + sa + sb end
-    local f = self.fields[ia] or self.fields[ib]
-    local other = self.fields[ia] and ib or ia
-    if not f then
-        -- not too far to be worth a field?
-        local dx, dy = (ax - bx) * self.cell, (ay - by) * self.cell
-        if dx * dx + dy * dy > TERRAIN_REACH * TERRAIN_REACH then return self:Far(a, b) end
-        f = self:Field(ia)
-        other = ib
+    local d = row and row[ib]
+    if d then return d + sa + sb end
+    local dx, dy = (ax - bx) * self.cell, (ay - by) * self.cell
+    if dx * dx + dy * dy > TERRAIN_REACH * TERRAIN_REACH then return self:Far(a, b) end
+    -- a field from either end that already looked for the other: out of reach
+    local done, interest = self.done, self.interest
+    if (done[ia] and interest[ib] <= done[ia]) or (done[ib] and interest[ia] <= done[ib]) then
+        return self:Far(a, b)
     end
-    local d = f[other]
+    self:Field(done[ia] and ib or ia)
+    row = self.pair[ia]
+    d = row and row[ib]
     if not d then return self:Far(a, b) end
-    if not row then row = {}; self.pair[ia] = row end
-    row[ib] = d
-    local back = self.pair[ib]
-    if not back then back = {}; self.pair[ib] = back end
-    back[ia] = d
     return d + sa + sb
 end
 
@@ -892,7 +948,14 @@ function Terrain:Path(a, b)
     local ia, ax, ay = self:Snap(a)
     local ib, bx, by = self:Snap(b)
     if not ia or not ib or ia == ib then return self.base and self.base:Path(a, b) or {} end
-    local f = self.fields[ib] or self:Field(ib)
+    local f = self.fields[ib] or self.fields[ia] and nil or self:Field(ib, ia)
+    if not f then
+        -- a's whole field is kept: walk from b to a over it, then turn the walk round
+        local out = self:Path(b, a)
+        local rev = {}
+        for i = #out, 1, -1 do rev[#rev + 1] = out[i] end
+        return rev
+    end
     if not f[ia] then return self.base and self.base:Path(a, b) or {} end
     -- walk downhill from a to b over b's field
     local cells = { { ax, ay } }
@@ -1313,6 +1376,7 @@ end
 -- The shortest loop it can find through the points. Returns the tour.
 function O.Solve(points)
     local n = #points
+    if walls and walls.Prepare then walls:Prepare(points) end
     local tour = {}
     if n <= 3 then
         for i = 1, n do tour[i] = i end

@@ -532,6 +532,20 @@ do
     local function nextTo(i, j) local d2 = math.abs(pos(i) - pos(j)); return d2 == 1 or d2 == 3 end
     check(nextTo(1, 3) and nextTo(2, 4), "both nodes this side of the cliff, then both on the other")
 
+    -- the grids that ship: every tile decodes to 64 x 64 cells
+    for _, id in ipairs({ 0, 1, 2991 }) do
+        local into = {}
+        assert(loadfile("Terrain/Map" .. id .. ".lua"))("GatherPathForever", into)
+        local g = into.TerrainData and into.TerrainData[id]
+        check(g and g.cells == 64 and near(g.tile, 1600 / 3, 1e-3), "map " .. id .. ": a grid of 64 cells a tile")
+        local count = 0
+        for key, str in pairs(g.tiles) do
+            check(key:match("^%d+_%d+$") and O.DecodeTile(str, 64), "map " .. id .. " tile " .. key .. " decodes")
+            count = count + 1
+        end
+        check(count > 20, "map " .. id .. ": " .. count .. " tiles")
+    end
+
     -- taboo areas still count on top of the grid
     local box = O.Walls({ { 15 * cell, 0, 25 * cell, 0, 25 * cell, 40 * cell, 15 * cell, 40 * cell } })
     local TB = O.Terrain(open, xf, box)
@@ -1125,7 +1139,8 @@ for _, k in ipairs(GP.DISPLAY_KEYS) do
 end
 local listed = {}
 for _, k in ipairs(GP.DISPLAY_KEYS) do listed[k] = true end
-local notOnTab = { minimapAngle = true, sight = true, nextColor = true, tabooShow = true, trailShow = true }
+local notOnTab = { minimapAngle = true, sight = true, nextColor = true, tabooShow = true, trailShow = true,
+    terrain = true }
 for k in pairs(GP.DEFAULTS) do
     check(listed[k] or notOnTab[k], k .. ": every setting on the tab is restored")
 end
@@ -2164,6 +2179,103 @@ do
     check(not ui.trailRows[1]:IsShown() and ui.trailEmpty:GetText():find("No trails", 1, true))
     r1.points, r1.nodes, r1.length, r1.kinds, r1.sight = kept.points, kept.nodes, kept.length, kept.kinds, kept.sight
     PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.5
+    GP:OpenConfig("routes")
+end
+
+STEP("routes go round the land")
+do
+    local r1 = GP.db.routes[1]
+    local kept = { points = { unpack(r1.points) }, nodes = r1.nodes, length = r1.length, kinds = r1.kinds, sight = r1.sight }
+    r1.kinds, r1.sight = { Mining = { ["Copper Vein"] = true } }, 0
+    check(GP:RebuildRoute(r1))
+    RunJobs()
+    check(GP:NodeCount(r1) == 3, "three stops, straight lines: no grid for this map yet")
+    local straight = r1.length
+
+    -- a walking grid for Elwynn's continent: all open, but a cliff at 800 yards east,
+    -- from 600 to 900 yards south, right across the leg 0.7,0.7 - 0.3,0.7
+    local B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local cell = 1600 / 3 / 64
+    local function walk(x, y) return not (x == 96 and y >= 72 and y <= 108) end
+    local tiles = {}
+    for ty = 0, 2 do
+        for tx = 0, 3 do
+            local out = {}
+            for y = ty * 64, ty * 64 + 63 do
+                for x = tx * 64, tx * 64 + 63 do
+                    local c = 0
+                    if walk(x, y) then
+                        if walk(x + 1, y) then c = c + 1 end
+                        if walk(x, y + 1) then c = c + 2 end
+                        if walk(x + 1, y + 1) and walk(x + 1, y) and walk(x, y + 1) then c = c + 4 end
+                        if walk(x - 1, y + 1) and walk(x - 1, y) and walk(x, y + 1) then c = c + 8 end
+                    end
+                    out[#out + 1] = B:sub(c + 1, c + 1)
+                end
+            end
+            tiles[tx .. "_" .. ty] = table.concat(out)
+        end
+    end
+    ns.TerrainData = { [0] = { cells = 64, tile = 1600 / 3, tiles = tiles } }
+    local origin = 32 * 1600 / 3
+    CreateVector2D = CreateVector2D or function(x, y)
+        return { x = x, y = y, GetXY = function(v) return v.x, v.y end }
+    end
+    C_Map.GetWorldPosFromMapPos = function(id, v)
+        if id ~= E then return nil end
+        -- the world's x runs north, y west: map x 0..1 is world y origin .. origin - 1600
+        return 0, CreateVector2D(origin - v.y * 1066, origin - v.x * 1600)
+    end
+    local g = GP:TerrainFor(E)
+    check(g and g.continent == 0, "Elwynn's grid is the continent's")
+    check(near(g.xf[1], 0) and near(g.xf[3], 1 / cell), "map yards line up with the cells")
+    check(GP:TerrainFor(W) == nil, "no grid where the game can't place the map")
+
+    -- the setting is on by default: Rebuild goes round the cliff
+    check(GP.db.terrain, "on by default")
+    GP.trailVersion = GP.trailVersion + 1   -- (the cached network had no grid)
+    check(GP:RebuildRoute(r1))
+    RunJobs()
+    check(GP:RouteNodes(r1) == 3 and GP:NodeCount(r1) > 3, "still three nodes, with bends round the cliff")
+    check(r1.length > straight + 20, "longer than straight (" .. r1.length .. " vs " .. straight .. ")")
+    local p, below, above = r1.points, false, false
+    for i = 1, GP:NodeCount(r1) do
+        local x, y = p[2 * i - 1] * 1600, p[2 * i] * 1066
+        if x > 700 and x < 900 and (y > 890 or y < 610) then below = true end
+    end
+    check(below, "a bend at the end of the cliff")
+
+    -- the switch on the Trails tab
+    GP:OpenConfig("trails")
+    check(ui.terrain and ui.terrain:IsOn(), "a switch on the Trails tab, on")
+    Click(ui.terrain)
+    check(not GP.db.terrain, "off")
+    check(GP:Busy() or #(GP.queue or {}) > 0, "the zone's routes are worked out again")
+    RunJobs()
+    check(GP:NodeCount(r1) == 3, "and go straight again")
+    Click(ui.terrain)
+    RunJobs()
+    check(GP.db.terrain and GP:NodeCount(r1) > 3, "on again: round the cliff again")
+
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.2, 0.2
+    SlashCmdList.GATHERPATHFOREVER("terrain")
+    check(logHas("Elwynn Forest has a map of the land (continent 0): you're on walkable ground"), "/gpf terrain says so")
+    PLAYER.x, PLAYER.y = 800.5 / 1600, 0.7
+    SlashCmdList.GATHERPATHFOREVER("terrain")
+    check(logHas("the nearest walkable ground is"), "on the cliff: how far to the ground")
+    SlashCmdList.GATHERPATHFOREVER("terrain off")
+    check(not GP.db.terrain and logHas("going round mountains is |cffff5050off|r"), "/gpf terrain off")
+    RunJobs()
+    SlashCmdList.GATHERPATHFOREVER("terrain on")
+    check(GP.db.terrain, "/gpf terrain on")
+    RunJobs()
+    PLAYER.map, PLAYER.x, PLAYER.y = W, 0.5, 0.5
+    SlashCmdList.GATHERPATHFOREVER("terrain")
+    check(logHas("no map of the land for Westfall"), "no grid: says so")
+    PLAYER.map = E
+    C_Map.GetWorldPosFromMapPos, ns.TerrainData = nil, nil
+    GP.db.terrain = true
+    r1.points, r1.nodes, r1.length, r1.kinds, r1.sight = kept.points, kept.nodes, kept.length, kept.kinds, kept.sight
     GP:OpenConfig("routes")
 end
 
