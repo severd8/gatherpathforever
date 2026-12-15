@@ -434,9 +434,11 @@ do
             while j <= #codes and codes[j] == codes[i] do j = j + 1 end
             local run = j - i
             local ch = B:sub(codes[i] + 1, codes[i] + 1)
-            if run >= 4 then
+            if run >= 68 then
                 local r = run - 4
-                out[#out + 1] = "!" .. B:sub(math.floor(r / 64) + 1, math.floor(r / 64) + 1) .. B:sub(r % 64 + 1, r % 64 + 1) .. ch
+                out[#out + 1] = "#" .. B:sub(math.floor(r / 64) + 1, math.floor(r / 64) + 1) .. B:sub(r % 64 + 1, r % 64 + 1) .. ch
+            elseif run >= 4 then
+                out[#out + 1] = "!" .. B:sub(run - 3, run - 3) .. ch
             else
                 out[#out + 1] = ch:rep(run)
             end
@@ -471,7 +473,10 @@ do
     local dec = O.DecodeTile(open.tiles["0_0"], 64)
     check(dec and #dec == 4096, "a tile decodes to 64 x 64 cells")
     for i = 1, 4096 do check(dec[i] == codes[i], "every cell's code comes back") end
-    check(O.DecodeTile("!AAP", 64) == nil, "a tile of the wrong size is turned down")
+    check(O.DecodeTile("!AP", 64) == nil, "a tile of the wrong size is turned down")
+    local mixed = O.DecodeTile("!BP" .. "ABC" .. "#/0A", 64)   -- 5 x 15, three cells, then the rest
+    check(mixed and mixed[5] == 15 and mixed[6] == 0 and mixed[7] == 1 and mixed[8] == 2 and mixed[4096] == 0,
+        "short and long runs both come back")
     check(O.Terrain(nil, xf) == nil, "no grid: nothing")
 
     local T = O.Terrain(open, xf)

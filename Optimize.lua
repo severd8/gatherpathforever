@@ -616,7 +616,13 @@ function O.DecodeTile(s, size)
     local byte = string.byte
     while i <= len do
         local c = byte(s, i)
-        if c == 33 then   -- '!': a run
+        if c == 33 then   -- '!': a run of 4 to 67
+            local run = B64[byte(s, i + 1)] + 4
+            local code = B64[byte(s, i + 2)]
+            for k = n + 1, n + run do out[k] = code end
+            n = n + run
+            i = i + 3
+        elseif c == 35 then   -- '#': a longer run
             local run = B64[byte(s, i + 1)] * 64 + B64[byte(s, i + 2)] + 4
             local code = B64[byte(s, i + 3)]
             for k = n + 1, n + run do out[k] = code end
