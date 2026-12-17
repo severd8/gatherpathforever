@@ -258,8 +258,172 @@ function T.LabeledSwitch(parent, text, x, y, labelWidth)
     return b, label
 end
 
--- Dropdown: shows the current choice; click for a menu of the choices (or step
--- to the next one where the game has no menus). labels[key] is the text shown.
+-- True when the game's controller (gamepad) interface is on
+function T.GamepadUI()
+    local style = C_InputInterfaceStyle and C_InputInterfaceStyle.GetCurrentStyle
+    local types = Enum and Enum.InputDeviceInterfaceType
+    if not (style and types and types.Gamepad ~= nil) then return false end
+    local ok, current = pcall(style)
+    return ok and current == types.Gamepad
+end
+
+-- Our own list of a dropdown's choices. Used instead of the game's menu when
+-- the controller interface is on: the game's controller code takes over its
+-- menus, and a menu opened by an addon there gets that code blocked
+-- ("blocked from an action only available to the Blizzard UI") until /reload.
+-- Also used where the game has no menus.
+local CHOICE_ROW = 20
+local choiceList
+local function ChoiceList()
+    if choiceList then return choiceList end
+    local name = tostring(ADDON) .. "ChoiceList"
+    -- a click anywhere else closes it
+    local catcher = CreateFrame("Button", nil, UIParent)
+    catcher:SetAllPoints(UIParent)
+    catcher:SetFrameStrata("FULLSCREEN")
+    catcher:RegisterForClicks("AnyUp")
+    catcher:Hide()
+
+    local f = CreateFrame("Frame", name, UIParent)
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:EnableMouseWheel(true)
+    f:Hide()
+    Fill(f, C.win)
+    Border(f, C.edge)
+    table.insert(UISpecialFrames, name)   -- Escape closes it
+    catcher:SetScript("OnClick", function() f:Hide() end)
+    f.catcher = catcher
+    f.title = Text(f, "", "GameFontNormalSmall")
+    f.title:SetPoint("TOPLEFT", 8, -6)
+    f.rows = {}
+    f.offset = 0
+
+    local bar = CreateFrame("Slider", nil, f)
+    bar:SetOrientation("VERTICAL")
+    bar:SetWidth(6)
+    Fill(bar, C.offTrack)
+    local thumb = bar:CreateTexture(nil, "OVERLAY")
+    thumb:SetSize(6, 30)
+    thumb:SetColorTexture(unpack(C.btnEdge))
+    bar:SetThumbTexture(thumb)
+    bar:SetValueStep(1)
+    bar:SetMinMaxValues(0, 0)
+    f.bar = bar
+
+    function f:Paint()
+        local owner, keys = self.owner, self.keys
+        if not owner then return end
+        local current = owner.getter()
+        for i, row in ipairs(self.rows) do
+            local k = keys[self.offset + i]
+            if i <= self.visible and k ~= nil then
+                row.key = k
+                row:SetText(owner.menuLabels and owner.menuLabels[k] or owner.Label(k))
+                row.check:SetShown(current == k)
+                row:Show()
+            else
+                row.key = nil
+                row:Hide()
+            end
+        end
+    end
+    function f:ScrollTo(offset)
+        local most = math.max(0, #self.keys - self.visible)
+        offset = math.max(0, math.min(most, math.floor((offset or 0) + 0.5)))
+        self.offset = offset
+        self:Paint()
+    end
+    bar:SetScript("OnValueChanged", function(_, v) f:ScrollTo(v) end)
+    f:SetScript("OnMouseWheel", function(self, delta) bar:SetValue(self.offset - delta * 3) end)
+    f:SetScript("OnShow", function() catcher:Show() end)
+    f:SetScript("OnHide", function(self)
+        catcher:Hide()
+        self.owner = nil
+    end)
+    -- closes with the window it came from
+    f:SetScript("OnUpdate", function(self)
+        if not (self.owner and self.owner:IsVisible()) then self:Hide() end
+    end)
+    choiceList = f
+    return f
+end
+
+local function ChoiceRow(f, i)
+    local row = f.rows[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, f)
+    row:SetHeight(CHOICE_ROW)
+    local hi = Fill(row, C.tabOn, "BACKGROUND", -7)
+    hi:Hide()
+    local check = row:CreateTexture(nil, "ARTWORK")
+    check:SetSize(8, 8)
+    check:SetPoint("LEFT", 8, 0)
+    check:SetColorTexture(unpack(C.gold))
+    row.check = check
+    local fs = Text(row, "", "GameFontHighlightSmall")
+    fs:SetPoint("LEFT", 24, 0)
+    fs:SetPoint("RIGHT", -6, 0)
+    row:SetFontString(fs)
+    row:SetScript("OnEnter", function() hi:Show() end)
+    row:SetScript("OnLeave", function() hi:Hide() end)
+    row:SetScript("OnClick", function(self)
+        local owner, k = f.owner, self.key
+        f:Hide()
+        if owner and k ~= nil then owner.Choose(k) end
+    end)
+    f.rows[i] = row
+    return row
+end
+
+-- Opens the list under a dropdown (a second click on it closes it)
+function T.OpenChoiceList(owner)
+    local f = ChoiceList()
+    if f:IsShown() and f.owner == owner then f:Hide() return f end
+    f:Hide()
+    local keys = owner.keys or {}
+    local most = owner.menuScroll and math.max(1, math.floor(owner.menuScroll / CHOICE_ROW)) or #keys
+    local visible = math.max(1, math.min(#keys, most))
+    f.owner, f.keys, f.visible, f.offset = owner, keys, visible, 0
+    local top = 4
+    if owner.menuTitle then
+        f.title:SetText(owner.menuTitle)
+        f.title:Show()
+        top = 22
+    else
+        f.title:Hide()
+    end
+    local scrolls = #keys > visible
+    local width = owner:GetWidth() or 200
+    for i = 1, visible do
+        local row = ChoiceRow(f, i)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 1, -top - (i - 1) * CHOICE_ROW)
+        row:SetPoint("TOPRIGHT", scrolls and -12 or -1, -top - (i - 1) * CHOICE_ROW)
+    end
+    f:SetSize(width, top + visible * CHOICE_ROW + 4)
+    f.bar:ClearAllPoints()
+    f.bar:SetPoint("TOPRIGHT", -3, -top)
+    f.bar:SetPoint("BOTTOMRIGHT", -3, 4)
+    f.bar:SetShown(scrolls)
+    f.bar:SetMinMaxValues(0, math.max(0, #keys - visible))
+    -- start with the current choice in sight
+    local at, current = 0, owner.getter()
+    for i, k in ipairs(keys) do
+        if k == current then at = i - math.ceil(visible / 2) break end
+    end
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+    f:Show()
+    f:ScrollTo(at)
+    f.bar:SetValue(f.offset)
+    return f
+end
+
+-- Dropdown: shows the current choice; click for a menu of the choices (the
+-- game's menu, or our own list with the controller interface on or where the
+-- game has no menus). labels[key] is the text shown.
 -- Set b.menuScroll to a height to make a long menu scroll.
 function T.Dropdown(parent, width, keys, labels, getter, setter)
     local b = CreateFrame("Button", nil, parent)
@@ -282,7 +446,7 @@ function T.Dropdown(parent, width, keys, labels, getter, setter)
     Disabler(b, { b })
     b:SetScript("OnClick", function(self)
         if self.disabled then return end
-        if MenuUtil and MenuUtil.CreateContextMenu then
+        if MenuUtil and MenuUtil.CreateContextMenu and not T.GamepadUI() then
             MenuUtil.CreateContextMenu(self, function(_, root)
                 if self.menuTitle then root:CreateTitle(self.menuTitle) end
                 if self.menuScroll and root.SetScrollMode then root:SetScrollMode(self.menuScroll) end
@@ -292,15 +456,12 @@ function T.Dropdown(parent, width, keys, labels, getter, setter)
                 end
             end)
         else
-            local cur, nextIdx = self.getter(), 1
-            for i, k in ipairs(self.keys) do
-                if k == cur then nextIdx = (i % #self.keys) + 1 break end
-            end
-            if self.keys[nextIdx] ~= nil then choose(self.keys[nextIdx]) end
+            T.OpenChoiceList(self)
         end
     end)
     b.Refresh = refresh
     b.Choose = choose
+    b.Label = label
     return b
 end
 

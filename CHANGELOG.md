@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.23.2
+
+- **No more "blocked from an action only available to the Blizzard UI" with a controller.** With the game's controller (gamepad) interface on, opening a dropdown in the GatherPath window, like the zone on New route, made the game block its own controller code until you typed /reload. With the controller interface on, dropdowns now open GatherPath's own list instead of the game's menu: pick with a click, scroll with the bar or the wheel, and click anywhere else (or press Escape) to close it. With mouse and keyboard nothing changes. Thanks to the player who reported it.
+
 ## 1.23.1
 
 - **Route lines show up again after making a route.** Since 1.23.0, working out a route round the land could take minutes in a busy zone like Tanaris, and the lines stayed hidden until it was done, so it looked like they had vanished. Routes now work out several times faster (a few seconds for most zones) and come out the same length or shorter. Thanks to Shadowz325 for the report.

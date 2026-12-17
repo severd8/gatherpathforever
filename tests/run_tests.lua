@@ -2902,6 +2902,110 @@ do
 end
 
 ---------------------------------------------------------------------------
+STEP("dropdowns with the controller interface")
+-- 1.23.2: with the controller interface on, the game's own controller code
+-- takes over its menus; a menu opened by an addon got that code blocked
+-- ("blocked from an action only available to the Blizzard UI") until /reload.
+-- So with it on, dropdowns open our own list instead of the game's menu.
+do
+    local T = ns.Theme
+    local menus = 0
+    MenuUtil = { CreateContextMenu = function() menus = menus + 1 end }
+    GP:OpenConfig("new")
+    local dd = ui.newZone
+    check(not T.GamepadUI(), "no controller interface in this game: mouse and keyboard")
+    -- (never set on this one: nil in the game, but this fake hands back a function)
+    rawset(dd, "disabled", false); rawset(dd, "menuTitle", false); rawset(dd, "menuLabels", false)
+    Click(dd)
+    check(menus == 1, "with mouse and keyboard the game's menu opens")
+    local list = _G.GatherPathForeverChoiceList
+    check(not (list and list:IsShown()), "and not our list")
+
+    Enum = Enum or {}
+    Enum.InputDeviceInterfaceType = { Mkb = 0, Gamepad = 1 }
+    local style = 0
+    C_InputInterfaceStyle = { GetCurrentStyle = function() return style end }
+    check(not T.GamepadUI(), "mouse and keyboard interface")
+    style = 1
+    check(T.GamepadUI(), "controller interface")
+    C_InputInterfaceStyle.GetCurrentStyle = function() error("no style") end
+    check(not T.GamepadUI(), "an error reading it counts as mouse and keyboard")
+    C_InputInterfaceStyle.GetCurrentStyle = function() return style end
+
+    -- a long list of choices, so it scrolls (zone menu: 300 high = 15 rows)
+    local keepKeys = dd.keys
+    local keys = {}
+    for i = 1, 40 do keys[i] = 9000 + i end
+    dd.keys = keys
+    local chosen
+    local keepSetter = dd.setter
+    dd.setter = function(k) chosen = k end
+    Click(dd)
+    list = _G.GatherPathForeverChoiceList
+    check(menus == 1, "the controller interface: the game's menu is left alone")
+    check(list and list:IsShown() and list.owner == dd, "our own list opens under the dropdown")
+    local found = false
+    for _, n in ipairs(UISpecialFrames) do if n == "GatherPathForeverChoiceList" then found = true end end
+    check(found, "Escape closes it")
+    check(list.visible == 15 and list.bar:IsShown(), "15 rows show, with a scroll bar")
+    check(list.rows[1]:IsShown() and list.rows[1].key == 9001, "starting at the top")
+    check(list.rows[16] == nil or not list.rows[16]:IsShown(), "no more rows than fit")
+    list:GetScript("OnMouseWheel")(list, -1)
+    check(list.offset == 3 and list.rows[1].key == 9004, "the mouse wheel scrolls it")
+    list.bar:SetValue(999)
+    check(list.offset == 25 and list.rows[15].key == 9040, "the bar stops at the last choice")
+    list.bar:SetValue(-5)
+    check(list.offset == 0, "and at the first")
+    list.bar:SetValue(10)
+    Click(list.rows[2])
+    check(chosen == 9012, "a click on a row picks that choice")
+    check(not list:IsShown() and not list.catcher:IsShown(), "and closes the list")
+
+    -- it opens on the current choice, ticked
+    dd.getter = function() return 9030 end
+    Click(dd)
+    check(list.offset == 22, "it opens with the current choice in sight")
+    local ticked = 0
+    for i = 1, list.visible do
+        if list.rows[i].check:IsShown() then
+            ticked = ticked + 1
+            check(list.rows[i].key == 9030, "the current choice is ticked")
+        end
+    end
+    check(ticked == 1, "only that one")
+    check(list.catcher:IsShown(), "a click anywhere else...")
+    Click(list.catcher)
+    check(not list:IsShown(), "...closes it")
+    Click(dd)
+    check(list:IsShown())
+    Click(dd)
+    check(not list:IsShown(), "a second click on the dropdown closes it")
+
+    -- a short list: no scroll bar, titles, own labels
+    dd.keys = { 1, 2 }
+    dd.menuTitle = "Pick one"
+    dd.menuLabels = { [1] = "One", [2] = "Two" }
+    Click(dd)
+    check(list.visible == 2 and not list.bar:IsShown(), "two choices: two rows, no bar")
+    check(list.title:IsShown() and list.title:GetText() == "Pick one", "the menu's title")
+    check(list.rows[1]:GetText() == "One" and list.rows[2]:GetText() == "Two", "its labels")
+    GP.config:Hide()
+    Tick()
+    check(not list:IsShown(), "closing the window closes the list")
+    dd.menuTitle, dd.menuLabels = false, false
+
+    -- disabled: nothing opens
+    dd.disabled = true
+    Click(dd)
+    check(not list:IsShown(), "a greyed out dropdown does nothing")
+    dd.disabled = false
+
+    dd.keys, dd.setter, dd.getter = keepKeys, keepSetter, function() return nil end
+    C_InputInterfaceStyle, MenuUtil = nil, nil
+    Enum.InputDeviceInterfaceType = nil
+end
+
+---------------------------------------------------------------------------
 STEP("saved routes come back, and junk is dropped")
 local saved = GatherPathForeverDB
 saved.routes[#saved.routes + 1] = "junk"
