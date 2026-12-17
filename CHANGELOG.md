@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.23.1
+
+- **Route lines show up again after making a route.** Since 1.23.0, working out a route round the land could take minutes in a busy zone like Tanaris, and the lines stayed hidden until it was done, so it looked like they had vanished. Routes now work out several times faster (a few seconds for most zones) and come out the same length or shorter. Thanks to Shadowz325 for the report.
+
 ## 1.23.0
 
 - **Routes go round mountains, cliffs and lakes.** GatherPath now comes with maps of the land of **Eastern Kingdoms**, **Kalimdor** and **Zephras Isle**, made from the game's own terrain. A route between two nodes follows the ground you can really walk or ride, round a mountain, along the foot of a cliff, or round a lake instead of swimming across it, and the line on the map bends to match. The route order counts the real distance too, so nodes on the far side of a ridge no longer look closer than they are. Every route is worked out again the first time you rebuild it.

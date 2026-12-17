@@ -546,6 +546,33 @@ do
         check(count > 20, "map " .. id .. ": " .. count .. " tiles")
     end
 
+    -- a route that passes within reach of its nodes: the places a stop is
+    -- tried at don't each need a search of the land of their own (1.23.0
+    -- did that, and a big zone took minutes, with no lines meanwhile)
+    do
+        local G = O.Terrain(open, xf)
+        local searches = 0
+        local field = O.TerrainMeta.Field
+        O.TerrainMeta.Field = function(self, id, stop)
+            if not stop and not self.fields[id] then searches = searches + 1 end
+            return field(self, id, stop)
+        end
+        local nodes = {}
+        for k = 0, 11 do
+            local ang = k / 12 * 2 * math.pi
+            nodes[#nodes + 1] = at(32 + math.floor(24 * math.cos(ang)), 32 + math.floor(24 * math.sin(ang)))
+        end
+        O.SetWalls(G)
+        local stops = O.Shortcut(nodes, 60)
+        O.SetWalls(nil)
+        O.TerrainMeta.Field = field
+        check(#stops >= 3, "a loop with its stops")
+        check(searches <= #nodes + 2, "one search of the land a node, not one a place tried (" .. searches .. ")")
+        local slid = 0
+        for _, st in ipairs(stops) do if O.Euclid(st, st.node) > 1 then slid = slid + 1 end end
+        check(slid > 0, "stops still slide towards the middle (" .. slid .. ")")
+    end
+
     -- taboo areas still count on top of the grid
     local box = O.Walls({ { 15 * cell, 0, 25 * cell, 0, 25 * cell, 40 * cell, 15 * cell, 40 * cell } })
     local TB = O.Terrain(open, xf, box)

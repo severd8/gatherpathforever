@@ -782,73 +782,85 @@ end
 local OWN = { 1, 2, 4, 8 }           -- link bits a cell keeps for E, S, SE, SW
 local OFF = { 1, 4096, 4097, 4095 }  -- and the id steps to those neighbours
 function Terrain:Field(id, stop)
-    local f = self.fields[id]
+    local f = not stop and self.fields[id]
     if f then return f end
     local limit = TERRAIN_REACH
     local cellYd = self.cell
     local diagYd = cellYd * ROOT2
     local memo = self.memo
     local base = self.base
+    local floor = math.floor
     local dist = { [id] = 0 }
-    local hc, hv = { 0 }, { id }   -- heap of costs and cells
-    local n = 1
+    -- A bucket queue, each bucket one cell's yards wide: no step is shorter
+    -- than that, so a cell can't be made nearer by another cell from its own
+    -- bucket, and taking them bucket by bucket is as exact as a heap (and
+    -- much quicker in a big zone).
+    local buckets = { [0] = { id } }
+    local top = floor(limit / cellYd)
     local work = 0
+    -- the cells of interest near enough to reach: once they all have their
+    -- yards, the rest of the field isn't needed (no walk is shorter than the
+    -- straight line, so the ones further away are out of reach anyway)
+    local want, wanted = 0, {}
+    if not stop then
+        local gx, gy = id % 4096, floor(id / 4096)
+        local r2 = top * top
+        for v in pairs(self.interest) do
+            local dx, dy = v % 4096 - gx, floor(v / 4096) - gy
+            if v ~= id and dx * dx + dy * dy <= r2 then
+                wanted[v] = true
+                want = want + 1
+            end
+        end
+    end
     local function code(v)
         local c = memo[v]
         if c == nil then c = self:CodeId(v) end
         return c
     end
     local function relax(c, v, step)
-        if base and self:Taboo(v % 4096, math.floor(v / 4096)) then return end
+        if base and self:Taboo(v % 4096, floor(v / 4096)) then return end
         local cv = code(v)
         local nc = c + step * (cv >= 32 and STEEP_COST or (cv >= 16 and WATER_COST or 1))
         if nc <= limit and nc < (dist[v] or HUGE) then
             dist[v] = nc
-            n = n + 1
-            local j = n
-            hc[j], hv[j] = nc, v
-            while j > 1 do
-                local p = math.floor(j / 2)
-                if hc[p] <= hc[j] then break end
-                hc[p], hc[j] = hc[j], hc[p]
-                hv[p], hv[j] = hv[j], hv[p]
-                j = p
-            end
+            local k = floor(nc / cellYd)
+            local b = buckets[k]
+            if b then b[#b + 1] = v else buckets[k] = { v } end
         end
     end
-    while n > 0 do
-        local c, u = hc[1], hv[1]
-        hc[1], hv[1] = hc[n], hv[n]
-        hc[n], hv[n] = nil, nil
-        n = n - 1
+    for k = 0, top do
+        local b = buckets[k]
         local i = 1
-        while true do
-            local l, r, m = 2 * i, 2 * i + 1, i
-            if l <= n and hc[l] < hc[m] then m = l end
-            if r <= n and hc[r] < hc[m] then m = r end
-            if m == i then break end
-            hc[m], hc[i] = hc[i], hc[m]
-            hv[m], hv[i] = hv[i], hv[m]
-            i = m
-        end
-        if u == stop then return dist end   -- far enough for one leg's drawing
-        if c <= dist[u] then
-            local own = code(u) % 16
-            -- the links this cell keeps: east, south, south-east, south-west
-            if own > 0 then
-                if own % 2 == 1 then relax(c, u + 1, cellYd) end
-                if own % 4 >= 2 then relax(c, u + 4096, cellYd) end
-                if own % 8 >= 4 then relax(c, u + 4097, diagYd) end
-                if own >= 8 then relax(c, u + 4095, diagYd) end
+        while b and b[i] do
+            local u = b[i]
+            i = i + 1
+            local c = dist[u]
+            if floor(c / cellYd) == k then   -- else it was put in an earlier bucket since
+                if u == stop then return dist end   -- far enough for one leg's drawing
+                if wanted[u] then
+                    wanted[u] = nil
+                    want = want - 1
+                end
+                local own = code(u) % 16
+                -- the links this cell keeps: east, south, south-east, south-west
+                if own > 0 then
+                    if own % 2 == 1 then relax(c, u + 1, cellYd) end
+                    if own % 4 >= 2 then relax(c, u + 4096, cellYd) end
+                    if own % 8 >= 4 then relax(c, u + 4097, diagYd) end
+                    if own >= 8 then relax(c, u + 4095, diagYd) end
+                end
+                -- and the ones its neighbours keep to it: west, north, north-west, north-east
+                local v = u - 1;    if code(v) % 2 == 1 then relax(c, v, cellYd) end
+                v = u - 4096;       if code(v) % 4 >= 2 then relax(c, v, cellYd) end
+                v = u - 4097;       if code(v) % 8 >= 4 then relax(c, v, diagYd) end
+                v = u - 4095;       if code(v) % 16 >= 8 then relax(c, v, diagYd) end
+                work = work + 8
+                if work >= 2000 then Step(work); work = 0 end
             end
-            -- and the ones its neighbours keep to it: west, north, north-west, north-east
-            local v = u - 1;    if code(v) % 2 == 1 then relax(c, v, cellYd) end
-            v = u - 4096;       if code(v) % 4 >= 2 then relax(c, v, cellYd) end
-            v = u - 4097;       if code(v) % 8 >= 4 then relax(c, v, diagYd) end
-            v = u - 4095;       if code(v) % 16 >= 8 then relax(c, v, diagYd) end
-            work = work + 8
-            if work >= 2000 then Step(work); work = 0 end
         end
+        buckets[k] = nil
+        if want == 0 and not stop then break end
     end
     -- note the yards to every cell of interest it reached
     local pair = self.pair
@@ -919,8 +931,20 @@ function Terrain:Sight(a, b)
     return true
 end
 
--- Yards (weighted for water and steep ground) to walk from a to b
+-- Yards (weighted for water and steep ground) to walk from a to b.
+-- A stop that Shortcut slid off its spot (p.node, a point the solver
+-- prepared) is counted as its spot's walk, with the straight part changed:
+-- working out a new field for every place a stop is tried at would take
+-- minutes in a big zone.
 function Terrain:Dist(a, b)
+    local na, nb = a.node, b.node
+    if na and (na[1] == a[1] and na[2] == a[2]) then na = nil end
+    if nb and (nb[1] == b[1] and nb[2] == b[2]) then nb = nil end
+    if na or nb then
+        local A, B = na or a, nb or b
+        local e = Euclid(a, b)
+        return math.max(e, self:Dist(A, B) - Euclid(A, B) + e)
+    end
     local ia, ax, ay, sa = self:Snap(a)
     local ib, bx, by, sb = self:Snap(b)
     if not ia or not ib then return self:Far(a, b) end
@@ -948,14 +972,7 @@ function Terrain:Path(a, b)
     local ia, ax, ay = self:Snap(a)
     local ib, bx, by = self:Snap(b)
     if not ia or not ib or ia == ib then return self.base and self.base:Path(a, b) or {} end
-    local f = self.fields[ib] or self.fields[ia] and nil or self:Field(ib, ia)
-    if not f then
-        -- a's whole field is kept: walk from b to a over it, then turn the walk round
-        local out = self:Path(b, a)
-        local rev = {}
-        for i = #out, 1, -1 do rev[#rev + 1] = out[i] end
-        return rev
-    end
+    local f = self:Field(ib, ia)   -- out from b until it gets to a
     if not f[ia] then return self.base and self.base:Path(a, b) or {} end
     -- walk downhill from a to b over b's field
     local cells = { { ax, ay } }
@@ -1411,9 +1428,10 @@ end
 function O.Place(a, b, c, radius)
     local q = Closest(a, b, c)
     local d = Euclid(q, c)
+    q.node = c   -- walks are counted from c (see Terrain:Dist)
     if d <= radius and Clear(q, c) then return q end
     local function At(t)
-        return { c[1] + radius * math.cos(t), c[2] + radius * math.sin(t) }
+        return { c[1] + radius * math.cos(t), c[2] + radius * math.sin(t), node = c }
     end
     local function Cost(t)
         local p = At(t)
@@ -1439,7 +1457,7 @@ function O.Place(a, b, c, radius)
     end
     local best = f1 < f2 and x1 or x2
     if Cost(t0) <= Cost(best) then best = t0 end
-    if Cost(best) == HUGE then return { c[1], c[2] } end   -- nowhere clear on the circle: the node itself
+    if Cost(best) == HUGE then return { c[1], c[2], node = c } end   -- nowhere clear on the circle: the node itself
     return At(best)
 end
 
