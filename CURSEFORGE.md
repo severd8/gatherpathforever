@@ -108,7 +108,7 @@ Found a bug or have an idea? Click **Issues** at the top of this page.
 
 ## Support
 
-GatherPath Forever is free and always will be. If it saves you time, you can leave a tip on [Ko-fi](https://ko-fi.com/tauntmasterforever).
+GatherPath Forever is free and always will be. If it saves you time, you can leave a tip on [Ko-fi](https://ko-fi.com/severd8).
 
 ## License
 
