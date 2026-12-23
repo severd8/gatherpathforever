@@ -16,5 +16,6 @@ Terrain\Map0.lua
 Terrain\Map1.lua
 Terrain\Map2991.lua
 Core.lua
+Share.lua
 Pin.xml
 Options.lua

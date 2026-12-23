@@ -2,6 +2,9 @@
     <Binding name="GATHERPATHFOREVER_HUD" header="GATHERPATHFOREVER" category="ADDONS">
         GatherPathForever_ToggleHud()
     </Binding>
+    <Binding name="GATHERPATHFOREVER_TRACKING" category="ADDONS">
+        GatherPathForever_SwitchTracking()
+    </Binding>
     <Binding name="GATHERPATHFOREVER_TRAIL" category="ADDONS">
         GatherPathForever_ToggleTrail()
     </Binding>

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.24.0
+
+A batch of ideas from dpyron325. Thanks!
+
+- **Share routes.** Each route on the **Routes** tab has a **Share** button. It shows the route as one line of text to copy (Ctrl+C) and paste to a friend, and can **Send to party** or **Send to player** straight away to anyone with GatherPath, who's asked whether to add it. **Import** at the top of the Routes tab adds a route from its text. The new **Sharing** tab does it all in one place. A shared route comes exactly as it was, in the same order, so their smart start, Reverse and bends round hills come too. **Rebuild** it to fit your own GatherMate2 nodes. You're only asked about routes from your party, guild and friends: anyone else's are turned down quietly. Turn off **Ask me about them** (Sharing tab) to turn them all down.
+- **Skill colours on New route**: herbs and ore are coloured by your Herbalism or Mining skill, as the game colours them: red you can't gather yet, orange always a skill-up, yellow usually, green rarely, grey never. Each kind's heading shows your skill. **Only what I can gather** (beside My zone) hides the ones you can't gather, including the other profession's.
+- **Lap times**: each time you ride round a route, from its first stop back to it, chat says how long the lap took and whether it beat your best. The Routes tab shows your laps this session and your best lap. A lap only counts if you follow the stops: going off somewhere else on the route starts it again.
+- **Next stop at**: how close you get to a stop before the TomTom waypoint moves on, from 15 to 150 yards (20 as before to start). Bigger suits routes that pass within a long way of their nodes.
+- **Skip picked stops**: when every node at the next stop was just picked, by you or your party or guild, the waypoint passes over it to the stop after. Bends round hills never get skipped.
+- **Bags nearly full**: while you're on a route, chat warns you when you're down to 2 free bag slots, and again when your bags are full. The HUD shows the free slots in red until you make room. Pick how many slots, turn on a sound, or turn the warning off (Following tab).
+- **Dashed and dotted lines**: pick **Solid**, **Dashed** or **Dotted** for the world map and the minimap (the HUD follows the minimap). Line widths now go in half steps, from 0.5.
+- **Best here**: in a zone with two or more routes, the one with your best run says **Best here** on the Routes tab.
+- **Find Herbs / Find Minerals switch**: middle-click the minimap button, set a key for it in Key Bindings, AddOns, GatherPath Forever, or type **/gpf track**.
+- **What's new** window once after an update like this one. Tick **Don't show these again** in it to stop them for good. **/gpf whatsnew** shows it again.
+- New **Following** tab: the direction arrows, line to the route, TomTom waypoint and smart start moved there from the Display tab, with the new guidance, lap and bag settings. The Display tab keeps the look of the lines (now with their style), the range circle and the rest.
+
 ## 1.23.2
 
 - **No more "blocked from an action only available to the Blizzard UI" with a controller.** With the game's controller (gamepad) interface on, opening a dropdown in the GatherPath window, like the zone on New route, made the game block its own controller code until you typed /reload. With the controller interface on, dropdowns now open GatherPath's own list instead of the game's menu: pick with a click, scroll with the bar or the wheel, and click anywhere else (or press Escape) to close it. With mouse and keyboard nothing changes. Thanks to the player who reported it.

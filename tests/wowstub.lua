@@ -16,7 +16,7 @@ local Methods = {}
 -- Methods the addon adds to its own widgets: a real frame doesn't have them, so
 -- calling one that was never added is an error here too (as in the game)
 local ADDON_METHODS = { SetDisabled = true, SetOn = true, IsOn = true, SetHover = true, Paint = true,
-    Refresh = true, Choose = true, SetContent = true, Label = true, ScrollTo = true }
+    Refresh = true, Choose = true, SetContent = true, Label = true, ScrollTo = true, Fit = true }
 local MT = {
     __index = function(obj, k)
         if Methods[k] then return Methods[k] end
@@ -292,7 +292,7 @@ end
 -- Loads the addon's files in .toc order
 function LoadAddon(dir)
     local ns = {}
-    for _, f in ipairs({ "Theme.lua", "Optimize.lua", "Core.lua", "Options.lua" }) do
+    for _, f in ipairs({ "Theme.lua", "Optimize.lua", "Core.lua", "Share.lua", "Options.lua" }) do
         local chunk = assert(loadfile(dir .. "/" .. f))
         chunk("GatherPathForever", ns)
     end

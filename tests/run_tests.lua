@@ -1167,7 +1167,7 @@ end
 local listed = {}
 for _, k in ipairs(GP.DISPLAY_KEYS) do listed[k] = true end
 local notOnTab = { minimapAngle = true, sight = true, nextColor = true, tabooShow = true, trailShow = true,
-    terrain = true }
+    terrain = true, onlyGather = true, shareAccept = true, whatsNewShow = true }
 for k in pairs(GP.DEFAULTS) do
     check(listed[k] or notOnTab[k], k .. ": every setting on the tab is restored")
 end
@@ -3006,6 +3006,551 @@ do
 end
 
 ---------------------------------------------------------------------------
+STEP("1.24.0: dashed and dotted lines, half-step widths")
+do
+    local P = GP.DashPieces
+    local solid = P("solid", 2, 0, 100)
+    check(#solid == 1 and solid[1][1] == 0 and solid[1][2] == 100, "solid: the whole leg")
+    local dashed = P("dashed", 2, 0, 100)   -- dashes 6 long, 4 apart
+    check(#dashed == 10 and dashed[1][1] == 0 and dashed[1][2] == 6 and dashed[2][1] == 10, "dashed: 6 on, 4 off")
+    local dotted = P("dotted", 2, 0, 100)   -- dots 2 long, 4 apart
+    check(#dotted == 17 and dotted[1][2] == 2 and dotted[2][1] == 6, "dotted: 2 on, 4 off")
+    local on = P("dashed", 2, 3, 100)       -- 3 pixels into the pattern from the last leg
+    check(on[1][1] == 0 and on[1][2] == 3 and on[2][1] == 7, "the pattern runs on round a corner")
+    check(#P("dashed", 4, 0, 0) == 0, "an empty leg")
+
+    local wasShown = {}
+    for i, r in ipairs(GP.db.routes) do wasShown[i] = r.shown; r.shown = false end
+    local lr = { id = 990, mapID = E, name = "Style test", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true } },
+        points = { 0.40, 0.40, 0.60, 0.40, 0.60, 0.60, 0.40, 0.60 } }
+    table.insert(GP.db.routes, lr)
+    GP.db.arrows = false
+    WorldMapFrame:Show()
+    GP:Changed()
+    check(#Shown(pin.pool) == 4, "solid: a line a leg on the world map")
+    GP.db.worldStyle = "dashed"
+    GP:Changed()
+    local n = #Shown(pin.pool)
+    check(n > 20, "dashed: many short lines")
+    local seg = Shown(pin.pool)[1]
+    local len = math.sqrt((seg.__to[1] - seg.__from[1]) ^ 2 + (seg.__to[2] - seg.__from[2]) ^ 2)
+    check(near(len, math.max(6, GP.db.worldWidth * 3), 0.01), "each dash 3 widths long")
+    GP.db.worldStyle = "dotted"
+    GP:Changed()
+    local dots = #Shown(pin.pool)
+    check(dots > n, "dotted: more, shorter pieces")
+    local wasMax = GP.MAX_DASHES
+    GP.MAX_DASHES = 5
+    GP:Changed()
+    check(#Shown(pin.pool) == #P("dotted", GP.db.worldWidth, 0, 200) + 3, "too many dots: the legs after are drawn solid")
+    GP.MAX_DASHES = wasMax
+    -- the minimap has its own style, clipped to its edge
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.4
+    GP.db.minimapStyle = "solid"
+    GP:DrawMinimap(true)
+    local solidLines = #Shown(GP.mm.pool)
+    GP.db.minimapStyle = "dashed"
+    GP:DrawMinimap(true)
+    local mm = Shown(GP.mm.pool)
+    check(#mm > solidLines, "dashed on the minimap")
+    for _, l in ipairs(mm) do
+        for _, p in ipairs({ l.__from, l.__to }) do
+            check(p[1] * p[1] + p[2] * p[2] <= 70 * 70 + 0.01, "every dash inside the minimap's circle")
+        end
+    end
+    check(GP.db.worldStyle == "dotted", "each map keeps its own style")
+    -- half steps
+    GP.db.minimapWidth = 2.5
+    GP:DrawMinimap(true)
+    check(Shown(GP.mm.pool)[1].__thickness == 2.5, "2.5 wide")
+    GP.db.minimapWidth = 3
+    GP:DrawMinimap()
+    check(Shown(GP.mm.pool)[1].__thickness == 3, "a half step redraws the minimap")
+    -- saved settings: put on a half step and in range, a style the addon doesn't know goes back to solid
+    GatherPathForeverDB.worldWidth, GatherPathForeverDB.minimapStyle = 2.3, "wavy"
+    GP:LoadSettings()
+    check(GP.db.worldWidth == 2.5 and GP.db.minimapStyle == "solid", "widths on half steps, unknown styles solid")
+    GP.db.worldStyle, GP.db.worldWidth = "solid", GP.DEFAULTS.worldWidth
+    GP.db.minimapWidth, GP.db.arrows = GP.DEFAULTS.minimapWidth, true
+    for i = #GP.db.routes, 1, -1 do if GP.db.routes[i] == lr then table.remove(GP.db.routes, i) end end
+    for i, r in ipairs(GP.db.routes) do r.shown = wasShown[i] end
+    GP:Changed()
+end
+
+STEP("1.24.0: guidance without TomTom, next stop distance, laps, picked stops")
+do
+    local wasShown = {}
+    for i, r in ipairs(GP.db.routes) do wasShown[i] = r.shown; r.shown = false end
+    local function P(xy, yy) return xy / 1600, yy / 1066 end
+    local x1, y1 = P(400, 400); local x2, y2 = P(600, 400); local x3, y3 = P(600, 600); local x4, y4 = P(400, 600)
+    local gr = { id = 991, mapID = E, name = "Laps", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true } }, points = { x1, y1, x2, y2, x3, y3, x4, y4 } }
+    table.insert(GP.db.routes, gr)
+    GP.session, GP.follow, GP.db.picked = {}, nil, {}
+    TomTom = nil
+    check(GP.db.arriveYards == 20 and GP.db.lapChat and GP.db.skipPicked, "20 yards, lap times and skipping on to start")
+    PLAYER.map = E
+    local t = FAKE_CLOCK
+    local function at(x, y, dt)
+        t = t + (dt or 30)
+        FAKE_CLOCK = t
+        PLAYER.x, PLAYER.y = P(x, y)
+        return GP:UpdateWaypoint() or GP.follow
+    end
+    at(370, 600)
+    check(GP.follow and GP.follow.route == gr and GP.follow.i == 4, "follows without TomTom: the nearest stop")
+    at(400, 570)   -- 30 yards from stop 4
+    check(GP.follow.i == 4, "30 yards: not there yet at 20")
+    GP.db.arriveYards = 40
+    at(400, 570, 1)
+    check(GP.follow.i == 1, "Next stop at 40 yards: on to stop 1")
+    GP.db.arriveYards = 20
+    -- a lap: stop 1 round to stop 1
+    at(400, 400, 60)
+    check(GP.follow.i == 2 and GP.follow.lapAt == t, "stop 1 starts the lap clock")
+    at(600, 400, 120); at(600, 600, 120); at(400, 600, 120)
+    check(GP.follow.i == 1)
+    at(400, 400, 120)
+    check(GP.session[gr.id].laps == 1 and gr.stats.bestLap == 480, "a lap in 8 minutes")
+    check(logHas("lap 1 on |cffffd100Laps|r: 8:00."), "its time in chat")
+    check(GP:StatsText(gr):find("best lap 8:00", 1, true) and GP:StatsText(gr):find("1 lap", 1, true), GP:StatsText(gr))
+    at(600, 400, 100); at(600, 600, 100); at(400, 600, 100); at(400, 400, 100)
+    check(GP.session[gr.id].laps == 2 and gr.stats.bestLap == 400 and logHas("new best lap (was 8:00)."), "a quicker lap")
+    at(600, 400, 150); at(600, 600, 150); at(400, 600, 150); at(400, 400, 150)
+    check(gr.stats.bestLap == 400 and logHas("(best 6:40)."), "a slower one says the best")
+    at(600, 400, 5); at(600, 600, 5); at(400, 600, 5); at(400, 400, 5)
+    check(GP.session[gr.id].laps == 3 and gr.stats.bestLap == 400, "round in 20 seconds isn't a lap")
+    -- going off somewhere else on the route starts the lap again
+    at(600, 400, 60)
+    check(GP.follow.i == 3)
+    at(300, 700, 60)   -- over 250 yards from stop 3, stop 4 under half that: lost, back to the nearest stop
+    check(GP.follow.i == 4 and GP.follow.lapAt == nil, "lost: no lap under way")
+    at(400, 600, 30); at(400, 400, 30)
+    check(GP.session[gr.id].laps == 3 - 0 and GP.follow.lapAt == t, "stop 1 starts a new one, the half lap didn't count")
+    GP.db.lapChat = false
+    local logged = #LOG
+    at(600, 400, 100); at(600, 600, 100); at(400, 600, 100); at(400, 400, 100)
+    check(GP.session[gr.id].laps == 4 and #LOG == logged, "lap times in chat off: counted, nothing said")
+    GP.db.lapChat = true
+
+    -- picked stops are passed over: Peacebloom at (600, 400) and (600, 600) were just picked
+    gm:Add(E, "Herb Gathering", 1, x2, y2, true)
+    gm:Add(E, "Herb Gathering", 1, x3, y3, true)
+    GP.nodeVersion = GP.nodeVersion + 1
+    local owned = GP:StopNodes(gr)
+    check(owned[2] and owned[3] and not owned[1], "each node belongs to the stop nearest it")
+    GP:AddPicked(E, "Herb Gathering", x2, y2)
+    at(400, 400, 30)
+    check(GP.follow.i == 3, "stop 2 picked: straight on to stop 3")
+    GP:AddPicked(E, "Herb Gathering", x3, y3)
+    at(410, 405, 1)
+    check(GP.follow.i == 4, "stop 3 picked too: on to stop 4")
+    GP.db.skipPicked = false
+    GP.follow = nil
+    at(400, 400, 1)
+    check(GP.follow.i == 2, "skipping off: every stop")
+    GP.db.skipPicked = true
+    -- a stop with no node of its own (a bend round a hill) is never passed over
+    GP.follow = nil
+    at(600, 590, 1)   -- arrive at stop 3 (picked), heading for 4
+    check(GP.follow.i == 4, "on to stop 4, which has no nodes")
+    GP.db.picked = {}
+    gm:Delete(E, "Herb Gathering", x2, y2); gm:Delete(E, "Herb Gathering", x3, y3)
+    -- TomTom follows the same stop
+    local points = {}
+    TomTom = { AddWaypoint = function(_, m, x, y, opts) points[#points + 1] = { x = x, y = y, opts = opts } return #points end,
+        RemoveWaypoint = function() end }
+    GP.db.tomtom, GP.db.arriveYards = true, 35
+    at(390, 590, 1)
+    check(points[#points].x == x1 and points[#points].opts.arrivaldistance == 35, "TomTom: the same stop, our distance")
+    GP.db.tomtom, GP.db.arriveYards, TomTom = false, 20, nil
+    GP:UpdateWaypoint()
+    for i = #GP.db.routes, 1, -1 do if GP.db.routes[i] == gr then table.remove(GP.db.routes, i) end end
+    for i, r in ipairs(GP.db.routes) do r.shown = wasShown[i] end
+    GP.follow, GP.session = nil, {}
+    PLAYER.x, PLAYER.y = 0.5, 0.5
+    GP:Changed()
+end
+
+STEP("1.24.0: bags nearly full")
+do
+    local free = { [0] = 5, 3, 0, 0, 0 }
+    C_Container = { GetContainerNumFreeSlots = function(bag) return free[bag] or 0, 0 end }
+    local wasShown = {}
+    for i, r in ipairs(GP.db.routes) do wasShown[i] = r.shown; r.shown = false end
+    local br = { id = 992, mapID = E, name = "Bags", shown = true, color = { 1, 1, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true } }, points = { 0.4, 0.4, 0.6, 0.4, 0.6, 0.6 } }
+    table.insert(GP.db.routes, br)
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.45
+    local sounds = 0
+    PlaySound = function() sounds = sounds + 1 end
+    check(GP.DEFAULTS.bagSound == false, "no sound to start")
+    GP.db.bagSound = true
+    check(GP:FreeSlots() == 8, "free slots in every bag")
+    check(GP:CheckBags() == nil and GP.bagsLow == nil, "8 free: nothing")
+    free[1] = 0   -- 5 free
+    free[0] = 2   -- 2 free
+    FireEvent("BAG_UPDATE_DELAYED")
+    check(GP.bagsLow == 2 and logHas("bags nearly full:|r 2 free slots left.") and sounds == 1, "2 free: warned, with a sound")
+    check(GP:CheckBags() == nil and sounds == 1, "once")
+    GP.db.hud = true
+    GP:DrawHud(true)
+    check(GP.hud.bags:IsShown() and GP.hud.bags:GetText() == "2 free bag slots", "on the HUD")
+    free[0] = 0
+    check(GP:CheckBags() == "full" and logHas("your bags are full.") and sounds == 2, "full: warned again")
+    check(GP.hud.bags:GetText() == "Bags full")
+    free[0] = 6
+    check(GP:CheckBags() == nil and GP.bagsLow == nil and not GP.hud.bags:IsShown(), "room again: gone")
+    free[0] = 1
+    GP.db.bagSound = false
+    check(GP:CheckBags() == "low" and sounds == 2, "warned again after making room, without the sound when it's off")
+    GP.db.bagSound = true
+    free[0] = 6; GP:CheckBags()
+    br.shown = false
+    free[0] = 1
+    check(GP:CheckBags() == nil and GP.bagsLow == 1, "no route showing: not said, but kept for when one is")
+    br.shown = true
+    check(GP:CheckBags() == "low", "then said")
+    free[0] = 6; GP:CheckBags()
+    GP.db.bagWarn = false
+    free[0] = 0
+    check(GP:CheckBags() == nil and GP.bagsLow == nil, "warning off")
+    GP.db.bagWarn, GP.db.hud, GP.db.bagSound = true, false, false
+    free[0] = 6; GP:CheckBags()
+    C_Container, PlaySound = nil, nil
+    check(GP:FreeSlots() == nil and GP:CheckBags() == nil, "no bag API: nothing")
+    for i = #GP.db.routes, 1, -1 do if GP.db.routes[i] == br then table.remove(GP.db.routes, i) end end
+    for i, r in ipairs(GP.db.routes) do r.shown = wasShown[i] end
+    GP:Changed()
+end
+
+STEP("1.24.0: Find Herbs / Find Minerals switch")
+do
+    local list = {
+        { name = "Find Fish", spellID = 43308, active = false },
+        { name = "Find Herbs", spellID = 2383, active = true },
+        { name = "Find Minerals", spellID = 2580, active = false },
+    }
+    local wasMini = C_Minimap
+    C_Minimap = setmetatable({
+        GetNumTrackingTypes = function() return #list end,
+        GetTrackingInfo = function(i) return list[i] end,
+        SetTracking = function(i, on) list[i].active = on end,
+    }, { __index = wasMini })
+    Click(GP.minimapButton, "MiddleButton")
+    check(list[3].active and not list[2].active, "herbs to minerals, from the minimap button")
+    check(logHas("Find Minerals on."))
+    check(GP:SwitchTracking() == "Find Herbs" and list[2].active and not list[3].active, "and back")
+    list[2].active = false
+    check(GP:SwitchTracking() == "Find Herbs", "neither on: herbs")
+    list[2].active, list[3].active = true, true
+    check(GP:SwitchTracking() == "Find Herbs" and not list[3].active, "both on: herbs only")
+    table.remove(list, 3)
+    check(GP:SwitchTracking() == "Find Herbs" and list[2].active, "only Herbalism: Find Herbs")
+    SlashCmdList.GATHERPATHFOREVER("track")
+    GatherPathForever_SwitchTracking()
+    list = { { name = "Find Fish", active = false } }
+    check(GP:SwitchTracking() == nil and logHas("knows neither Find Herbs nor Find Minerals"), "neither known")
+    C_Minimap = wasMini
+    check(BINDING_NAME_GATHERPATHFOREVER_TRACKING ~= nil, "a key binding")
+end
+
+STEP("1.24.0: best here")
+do
+    local wasRoutes = GP.db.routes
+    local a = { id = 993, mapID = W, name = "A", shown = true, color = { 1, 1, 1 }, kinds = {}, points = { 0.1, 0.1, 0.2, 0.2 } }
+    local b = { id = 994, mapID = W, name = "B", shown = true, color = { 1, 1, 1 }, kinds = {}, points = { 0.1, 0.1, 0.2, 0.2 } }
+    GP.db.routes = { a }
+    a.stats = { total = 5, best = { rate = 40, nodes = 5, secs = 600 } }
+    check(GP:BestHere(W) == nil, "one route in the zone: no flag")
+    GP.db.routes = { a, b }
+    check(GP:BestHere(W) == a and GP:StatsText(a):find("Best here", 1, true) and not GP:StatsText(b):find("Best here"),
+        "the route with the best run")
+    b.stats = { total = 9, best = { rate = 60, nodes = 9, secs = 600 } }
+    check(GP:BestHere(W) == b, "a better run elsewhere takes it")
+    GP.db.routes = wasRoutes
+end
+
+STEP("1.24.0: sharing routes as text")
+do
+    local src = { id = 995, mapID = E, name = "Herbs; and | more = 100%", shown = true, color = { 0.25, 0.8, 1 },
+        kinds = { ["Herb Gathering"] = { Peacebloom = true, ["Khadgar's Whisker"] = true }, Mining = { ["Copper Vein"] = true } },
+        sight = 120, minutes = 15, allNodes = 40, nodes = 12, reversed = true,
+        points = { 0.4012, 0.4, 0.6, 0.4001, 0.6, 0.6, 0.4, 0.6, 0.0001, 0.9999 } }
+    local text = GP:ExportRoute(src)
+    check(text:sub(1, 5) == "GPR1;" and not text:find("|", 1, true) and not text:find("\n"), "one line, no | in it")
+    local d = assert(GP:ReadRouteText("  " .. text .. "  \n"))
+    check(d.name == src.name and d.mapID == E and d.sight == 120 and d.minutes == 15 and d.allNodes == 40
+        and d.nodes == 12 and d.reversed, "every setting comes back")
+    check(near(d.color[1], 0.25, 0.003) and near(d.color[2], 0.8, 0.003) and near(d.color[3], 1, 0.003), "its color")
+    check(d.kinds["Herb Gathering"]["Khadgar's Whisker"] and d.kinds["Herb Gathering"].Peacebloom
+        and d.kinds.Mining["Copper Vein"], "its nodes")
+    check(#d.points == #src.points, "every point")
+    for i = 1, #src.points do check(near(d.points[i], src.points[i], 1e-9), "point " .. i .. " the same, in order") end
+    -- a long terrain route stays short: about 2 characters a point
+    local long = { id = 996, mapID = E, name = "Long", color = { 1, 1, 1 }, kinds = {}, points = {} }
+    local x, y = 0.3, 0.3
+    for i = 1, 1000 do x, y = x + 0.0007 * math.cos(i / 30), y + 0.0007 * math.sin(i / 30); long.points[#long.points + 1] = x; long.points[#long.points + 1] = y end
+    for i = 1, #long.points do long.points[i] = math.floor(long.points[i] * 10000 + 0.5) / 10000 end
+    local lt = GP:ExportRoute(long)
+    check(#lt < 4 * 1000 + 100, "1000 points in under 4100 characters: " .. #lt)
+    local ld = assert(GP:ReadRouteText(lt))
+    for i = 1, #long.points do check(near(ld.points[i], long.points[i], 1e-9)) end
+    -- damaged text is turned down
+    check(GP:ReadRouteText("hello") == nil, "not a route")
+    check(GP:ReadRouteText(text:sub(1, #text - 20)) == nil, "cut short")
+    local changed = text:gsub("GPR1;Herbs", "GPR1;Herbz")
+    check(GP:ReadRouteText(changed) == nil, "changed")
+    check(GP.DecodePoints("g") == nil and GP.DecodePoints("!") == nil, "broken points")
+    -- Import adds it, with a free name
+    local before = #GP.db.routes
+    local wasNames = {}
+    GP:OpenConfig("routes")
+    Click(ui.routesImport)
+    check(ui.import:IsShown(), "Import opens a box to paste into")
+    ui.import.box.edit:SetText("nonsense")
+    Click(ui.import.ok)
+    check(#GP.db.routes == before and ui.import:IsShown() and logHas("that isn't a GatherPath route"), "nonsense turned down")
+    ui.import.box.edit:SetText(text)
+    Click(ui.import.ok)
+    local added = GP.db.routes[#GP.db.routes]
+    check(#GP.db.routes == before + 1 and not ui.import:IsShown(), "imported")
+    check(added.name == src.name and added.id ~= src.id and added.shown and #added.points == #src.points
+        and added.reversed and added.length > 0, "as it was, shown, with its length")
+    check(logHas("added |cffffd100" .. src.name), "said in chat")
+    GP:ImportRoute(text)
+    check(GP.db.routes[#GP.db.routes].name == src.name .. " (2)", "a name already taken gets (2)")
+    GP:ImportRoute(text)
+    check(GP.db.routes[#GP.db.routes].name == src.name .. " (3)", "then (3)")
+    -- Share on a route's row
+    local row = RowOf(added)
+    check(row and not row.share.disabled, "a Share button on each route")
+    Click(row.share)
+    check(ui.share:IsShown() and ui.share.box.edit:GetText() == GP:ExportRoute(added), "its text, ready to copy")
+    ui.share:Hide()
+    for _ = 1, 3 do table.remove(GP.db.routes) end
+    GP:Changed()
+    -- the Sharing tab does the same without a window
+    GP:OpenConfig("share")
+    GP:ImportRoute(text)
+    before = before + 1
+    local other = GP.db.routes[#GP.db.routes]
+    check(other and #ui.shareRoute.keys == #GP.db.routes, "every route can be picked")
+    ui.shareRoute.Choose(other.id)
+    check(ui.shareText.edit:GetText() == GP:ExportRoute(other), "the picked route's text")
+    local first = GP.db.routes[1]
+    ui.shareRoute.Choose(first.id)
+    check(ui.shareText.edit:GetText() == GP:ExportRoute(first), "another one's")
+    ui.sharePaste.edit:SetText("nonsense")
+    Click(ui.shareImport)
+    check(#GP.db.routes == before and ui.sharePaste.edit:GetText() == "nonsense", "nonsense stays to be fixed")
+    ui.sharePaste.edit:SetText(text)
+    Click(ui.shareImport)
+    check(#GP.db.routes == before + 1 and ui.sharePaste.edit:GetText() == "", "imported, and the box is empty again")
+    check(#ui.shareRoute.keys == #GP.db.routes, "and it can be picked")
+    local send, sentWhat = GP.SendRoute, nil
+    GP.SendRoute = function(_, r, chan, target) sentWhat = { r, chan, target } return true end
+    Click(ui.shareParty)
+    check(sentWhat[1] == first and sentWhat[2] == "PARTY", "Send to party sends the picked one")
+    ui.sharePlayer:SetText("Friend")
+    Click(ui.shareToPlayer)
+    check(sentWhat[1] == first and sentWhat[2] == "WHISPER" and sentWhat[3] == "Friend", "Send to player too")
+    GP.SendRoute = send
+    local wasRoutes = GP.db.routes
+    GP.db.routes = {}
+    GP:RefreshConfig()
+    check(ui.shareText.edit:GetText() == "" and ui.shareRoute:GetText() == "No routes yet", "no routes: nothing to copy")
+    GP.db.routes = wasRoutes
+    table.remove(GP.db.routes)
+    table.remove(GP.db.routes)
+    GP:Changed()
+end
+
+STEP("1.24.0: sending a route to your party or a player")
+do
+    local sent, results = {}, {}
+    C_ChatInfo = { SendAddonMessage = function(prefix, msg, chan, target)
+        local r = table.remove(results, 1) or 0
+        if r == 0 then sent[#sent + 1] = { prefix = prefix, msg = msg, chan = chan, target = target } end
+        return r
+    end }
+    UnitName = function(u) if u == "player" then return "Me" end end
+    IsInGroup = function() return false end
+    local route = GP.db.routes[1]
+    check(GP:SendRoute(route, "PARTY") == false and logHas("not in a party"), "no party: nothing sent")
+    check(GP:SendRoute(route, "WHISPER", "  ") == false and logHas("type the name of the player"), "no name: nothing sent")
+    IsInGroup = function() return true end
+    local wasChunk = GP.SHARE_CHUNK
+    GP.SHARE_CHUNK = 40   -- small pieces, so it takes several
+    results = { 0, 3 }    -- the second piece is too fast for the game the first time
+    check(GP:SendRoute(route, "PARTY"), "sending")
+    for _ = 1, 400 do Tick(0.1) end
+    local text = GP:ExportRoute(route)
+    local pieces = math.ceil(#text / 40)
+    check(#sent == pieces and sent[1].prefix == "GPForever" and sent[1].chan == "PARTY", "every piece, to the party")
+    check(logHas("sent |cffffd100" .. route.name .. "|r to your party."), "said when it's all gone")
+    -- they arrive (in any order, twice over) at a friend's: asked, then added
+    local before = #GP.db.routes
+    GP.offers = {}
+    for i = #sent, 1, -1 do FireEvent("CHAT_MSG_ADDON", "GPForever", sent[i].msg, "PARTY", "Friend-Realm") end
+    check(#GP.db.routes == before and ui.offer and ui.offer:IsShown(), "asked first")
+    check(ui.offer.text:GetText():find("Friend%-Realm") and ui.offer.text:GetText():find(route.name, 1, true), "who and what")
+    Click(ui.offer.yes)
+    check(#GP.db.routes == before + 1 and not ui.offer:IsShown(), "Add route adds it")
+    check(GP.db.routes[#GP.db.routes].name == route.name .. " (2)" and logHas("from Friend-Realm"), "named so it doesn't clash")
+    table.remove(GP.db.routes)
+    -- No thanks, and Escape, add nothing
+    for i = 1, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "PARTY", "Friend") end
+    Click(ui.offer.no)
+    for i = 1, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "PARTY", "Friend") end
+    ui.offer:Hide()
+    check(#GP.db.routes == before and #GP.offers == 0, "No thanks and Escape add nothing")
+    -- your own, half a route, junk, and offers turned off
+    for i = 1, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "PARTY", "Me") end
+    check(#GP.offers == 0, "your own messages are ignored")
+    for i = 2, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "PARTY", "Other") end
+    check(#GP.offers == 0, "half a route waits")
+    FAKE_CLOCK = FAKE_CLOCK + GP.SHARE_STALE + 1
+    GP:OnShareMessage("GPForever", sent[1].msg, "PARTY", "Other")
+    check(#GP.offers == 0, "and goes stale")
+    GP:OnShareMessage("GPForever", "R1:zz:1:2:x", "PARTY", "Other")
+    GP:OnShareMessage("GPForever", "R1:ab:1:999999:x", "PARTY", "Other")
+    GP:OnShareMessage("GPForever", "R1:ab:1:1:GPR1;nonsense", "PARTY", "Other")
+    check(#GP.offers == 0 and logHas("arrived damaged"), "junk is ignored")
+    GP.db.shareAccept = false
+    for i = 1, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "PARTY", "Friend") end
+    check(#GP.offers == 0 and not ui.offer:IsShown(), "offers off: turned down quietly")
+    GP.db.shareAccept = true
+    GP.db.hudShare = false
+    for i = 1, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "PARTY", "Friend") end
+    check(#GP.offers == 1, "routes come whether picks are shared or not")
+    GP:AnswerOffer(false)
+    GP.db.hudShare = true
+    -- whispered: only from your party, guild and friends
+    GetNormalizedRealmName = function() return "Home" end
+    GP.inbox = {}
+    GP:OnShareMessage("GPForever", sent[1].msg, "WHISPER", "Stranger-Home")
+    check(not next(GP.inbox), "nothing of a stranger's route is kept")
+    local function whispered(from)
+        for i = 1, #sent do GP:OnShareMessage("GPForever", sent[i].msg, "WHISPER", from) end
+        local n = #GP.offers
+        while #GP.offers > 0 do GP:AnswerOffer(false) end
+        return n == 1
+    end
+    check(not whispered("Stranger-Home") and #GP.offers == 0, "a stranger's is turned down, nothing kept")
+    UnitInParty = function(u) return u == "Pal" end
+    check(whispered("Pal-Home") and not whispered("Pal-Away"), "party, and not their namesake on another realm")
+    UnitInParty, IsInGuild = nil, function() return true end
+    C_GuildInfo = { MemberExistsByName = function(n) return n == "Mate" end }
+    check(whispered("Mate-Home") and not whispered("Stranger-Home"), "guild")
+    IsInGuild, C_GuildInfo = nil, nil
+    C_FriendList = { GetFriendInfo = function(n) if n == "Bud" then return { name = n } end end }
+    check(whispered("Bud") and not whispered("Stranger"), "friends")
+    C_FriendList = nil
+    BNGetNumFriends = function() return 1 end
+    C_BattleNet = { GetFriendNumGameAccounts = function() return 2 end,
+        GetFriendGameAccountInfo = function(_, k) if k == 2 then return { characterName = "Bnet", realmName = "Far Away" } end end }
+    check(whispered("Bnet-FarAway") and not whispered("Bnet-Home") and not whispered("Stranger-FarAway"), "Battle.net friends")
+    BNGetNumFriends, C_BattleNet, GetNormalizedRealmName = nil, nil, nil
+    -- to a player, and a player who's offline
+    sent = {}
+    check(GP:SendRoute(route, "WHISPER", " Friend "), "to a player")
+    for _ = 1, 400 do Tick(0.1) end
+    check(#sent == pieces and sent[1].chan == "WHISPER" and sent[1].target == "Friend", "whispered to them")
+    sent, results = {}, { 12 }
+    GP:SendRoute(route, "WHISPER", "Gone")
+    for _ = 1, 50 do Tick(0.1) end
+    check(#sent == 0 and #GP.outbox == 0 and logHas("(that player is offline)"), "offline: the rest isn't sent")
+    GP.SHARE_CHUNK = wasChunk
+    C_ChatInfo, UnitName, IsInGroup = nil, nil, nil
+end
+
+STEP("1.24.0: skill colours on New route, Only what I can gather")
+do
+    local profs = { { 182, 30 } }   -- Herbalism at 30
+    GetProfessions = function() return profs[1] and 1 or nil, profs[2] and 2 or nil end
+    GetProfessionInfo = function(i) return "P", 0, profs[i][2], 300, 1, 0, profs[i][1] end
+    GP.gatherKinds = nil
+    check(GP:GatherSkill("Herb Gathering") == 30 and GP:GatherSkill("Mining") == nil, "skill read")
+    check(GP.SkillColor(60, 70) == "red" and GP.SkillColor(60, 50) == "orange" and GP.SkillColor(60, 15) == "yellow"
+        and GP.SkillColor(60, 1) == "green" and GP.SkillColor(100, 1) == "green" and GP.SkillColor(101, 1) == "grey", "colours")
+    check(GP:NodeSkill("Poor Copper Vein") == 1 and GP:NodeSkill("Wilted Peacebloom") == 1 and GP:NodeSkill("Bloom") == nil,
+        "poor and wilted count as the plain kind")
+    GP:OpenConfig("new")
+    Click(ui.myZone)
+    local function label(name) return SwitchFor(name) and SwitchFor(name).label:GetText() end
+    check(label("Peacebloom"):find("|cff" .. GP.SKILL_COLORS.yellow .. "Peacebloom", 1, true), "Peacebloom yellow at 30")
+    check(label("Silverleaf"):find(GP.SKILL_COLORS.yellow, 1, true), "Silverleaf too")
+    check(label("Copper Vein"):find(GP.SKILL_COLORS.red, 1, true), "no Mining: Copper Vein red")
+    Click(SwitchFor("Copper Vein"))
+    check(GP.db.onlyGather == false and not ui.onlyGather:IsOn(), "Only what I can gather off to start")
+    Click(ui.onlyGather)
+    check(GP.db.onlyGather and SwitchFor("Peacebloom") and not SwitchFor("Copper Vein"), "on: Copper Vein gone")
+    Click(SwitchFor("Peacebloom"))
+    Click(ui.makeButton)
+    RunJobs()
+    local made = GP.db.routes[#GP.db.routes]
+    check(made.kinds["Herb Gathering"].Peacebloom and not made.kinds.Mining, "a hidden node isn't in the route")
+    GP:DeleteRoute(made)
+    profs = { { 186, 20 } }   -- a miner at 20, no herbalism
+    GP.gatherKinds = nil
+    GP:OpenConfig("new")
+    Click(ui.myZone)
+    check(SwitchFor("Copper Vein") and not SwitchFor("Peacebloom"), "a miner sees ore")
+    check(label("Copper Vein"):find(GP.SKILL_COLORS.orange, 1, true), "Copper Vein orange at 20")
+    Click(ui.onlyGather)
+    check(SwitchFor("Peacebloom"), "off: everything again")
+    GetProfessions, GetProfessionInfo, GP.gatherKinds = nil, nil, nil
+    GP:RefreshConfig()
+    check(label("Peacebloom"):find("^Peacebloom |cff8a8070%(%d+%)|r$"), "no profession API: no colours")
+    GP.config:Hide()
+end
+
+STEP("1.24.0: What's New once after updating")
+do
+    local timers = {}
+    C_Timer = { After = function(s, fn) timers[#timers + 1] = fn end }
+    -- an update from an older version: shown once, a few seconds after logging in
+    GatherPathForeverDB.whatsNew = "1.23.2"
+    GP:LoadSettings()
+    check(not GP.firstRun and GP:WhatsNewDue(), "due after updating")
+    FireEvent("PLAYER_LOGIN")
+    check(#timers == 1 and not (ui.whatsNew and ui.whatsNew:IsShown()), "not straight away")
+    IN_COMBAT = true
+    timers[1]()
+    check(not (ui.whatsNew and ui.whatsNew:IsShown()) and GP:WhatsNewDue(), "not in combat")
+    IN_COMBAT = false
+    FireEvent("PLAYER_REGEN_ENABLED")
+    check(ui.whatsNew:IsShown() and GatherPathForeverDB.whatsNew == GP.WHATS_NEW.version, "after combat, then remembered")
+    ui.whatsNew:Hide()
+    timers = {}
+    FireEvent("PLAYER_LOGIN")
+    check(#timers == 0, "not again")
+    SlashCmdList.GATHERPATHFOREVER("whatsnew")
+    check(ui.whatsNew:IsShown(), "/gpf whatsnew shows it again")
+    -- Don't show these again
+    Click(ui.whatsNew.stop)
+    check(GP.db.whatsNewShow == false and ui.whatsNew.stop:IsOn(), "ticked")
+    ui.whatsNew:Hide()
+    GP.db.whatsNew, timers = "1.23.2", {}
+    FireEvent("PLAYER_LOGIN")
+    check(#timers == 0 and not ui.whatsNew:IsShown() and not GP:WhatsNewDue(), "stopped, and this one isn't kept for later")
+    SlashCmdList.GATHERPATHFOREVER("whatsnew")
+    check(ui.whatsNew:IsShown(), "/gpf whatsnew still works")
+    Click(ui.whatsNew.stop)
+    check(GP.db.whatsNewShow, "and unticking brings them back")
+    ui.whatsNew:Hide()
+    -- a first install doesn't show it
+    local was = GatherPathForeverDB
+    GatherPathForeverDB = nil
+    GP:LoadSettings()
+    check(GP.firstRun and not GP:WhatsNewDue(), "new players aren't told what's new")
+    GatherPathForeverDB = was
+    GP:LoadSettings()
+    C_Timer = nil
+end
+
 STEP("saved routes come back, and junk is dropped")
 local saved = GatherPathForeverDB
 saved.routes[#saved.routes + 1] = "junk"

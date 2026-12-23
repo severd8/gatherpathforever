@@ -64,6 +64,17 @@ GP.DEFAULTS = {
     minimapAngle = 200,
     sight = 185,           -- where New route's "route passes within" starts (yards, 0 = go to every node)
     nextColor = 1,
+    worldStyle = "solid",  -- world map lines: "solid", "dashed" or "dotted"
+    minimapStyle = "solid",-- and the minimap's (the HUD's too)
+    arriveYards = 20,      -- this close to a route's next stop and guidance moves on to the one after
+    skipPicked = true,     -- guidance passes over stops whose nodes were all just picked (you or your group)
+    lapChat = true,        -- each lap's time in chat
+    bagWarn = true,        -- a warning when your bags are nearly full while a route is showing
+    bagSlots = 2,          -- ...at this many free slots or fewer
+    bagSound = false,      -- ...with a sound (off to start: a new loud sound after an update annoys)
+    shareAccept = true,    -- routes sent by your party, guild and friends are offered (off: turned down quietly)
+    whatsNewShow = true,   -- What's New opens once after a big update (off: only with /gpf whatsnew)
+    onlyGather = false,    -- New route lists only the herbs and ore this character can gather
 }
 -- The settings on the Display tab, which its Restore defaults button puts back
 -- (not routes, the minimap button's place, New route's slider or the remembered speed)
@@ -74,12 +85,13 @@ GP.DISPLAY_KEYS = {
     "hud", "hudRotate", "hudNodes", "hudSize", "hudYards", "hudAlpha", "hudY",
     "hudCombat", "hudPicked", "hudPickedHide", "hudRespawn", "hudShare", "hudSoft", "hudFree",
     "hudMine",
+    "worldStyle", "minimapStyle", "arriveYards", "skipPicked", "lapChat", "bagWarn", "bagSlots", "bagSound",
     "range", "rangeYards", "rangeAlpha", "rangeColor",
     "autoAdd", "minimapButton",
 }
 GP.RANGES = {
-    worldWidth = { 1, 10 },
-    minimapWidth = { 1, 8 },
+    worldWidth = { 0.5, 10 },
+    minimapWidth = { 0.5, 8 },
     worldAlpha = { 10, 100 },
     minimapAlpha = { 10, 100 },
     rangeYards = { 20, 200 },
@@ -90,7 +102,13 @@ GP.RANGES = {
     hudAlpha = { 10, 100 },
     hudY = { -300, 300 },
     hudRespawn = { 1, 30 },
+    arriveYards = { 15, 150 },
+    bagSlots = { 0, 20 },
 }
+-- Sliders that move in steps: their saved value is put on a step
+GP.STEPS = { worldWidth = 0.5, minimapWidth = 0.5, arriveYards = 5, bagSlots = 1 }
+GP.LINE_STYLES = { "solid", "dashed", "dotted" }
+GP.LINE_STYLE_NAMES = { solid = "Solid", dashed = "Dashed", dotted = "Dotted" }
 
 -- New routes take these in turn
 GP.COLORS = {
@@ -103,6 +121,27 @@ GP.COLORS = {
     { 1.00, 1.00, 1.00 },   -- white
 }
 
+-- What's New (since 1.24.0): shown once after updating to a version with
+-- something new to tell (db.whatsNew = the last version shown). Change
+-- version and lines for a release that should show it; leave them for one
+-- that shouldn't.
+GP.WHATS_NEW = {
+    version = "1.24.0",
+    lines = {
+        "|cffffd100Share routes|r: Share on a route copies it as one line of text, or sends it to your party "
+            .. "or a player. Import adds one. It's all on the new Sharing tab too.",
+        "|cffffd100Skill colours|r on New route: herbs and ore coloured by your skill, and Only what I can gather.",
+        "|cffffd100Laps|r: each lap's time in chat, and your best lap on the Routes tab.",
+        "|cffffd100Guidance|r: set how close you get before moving on to the next stop, and stops whose nodes "
+            .. "you or your group just picked are passed over.",
+        "|cffffd100Bags nearly full|r warning, in chat and on the HUD.",
+        "|cffffd100Dashed or dotted lines|r, and line widths in half steps.",
+        "|cffffd100Best here|r marks your best route in a zone.",
+        "Middle-click the minimap button (or set a key) to switch |cffffd100Find Herbs|r and |cffffd100Find Minerals|r.",
+    },
+}
+GP.WHATS_NEW_DELAY = 6   -- seconds after logging in
+
 -- GatherMate2's kinds of node, in the order they're listed, with our names for them
 GP.KINDS = { "Herb Gathering", "Mining", "Fishing", "Treasure", "Extract Gas", "Archaeology", "Logging" }
 GP.KIND_NAMES = {
@@ -114,8 +153,11 @@ GP.KIND_NAMES = {
 -- Settings
 ---------------------------------------------------------------------------
 function GP:LoadSettings()
+    -- first time ever (no settings saved yet): no What's New window
+    self.firstRun = not (type(GatherPathForeverDB) == "table" and GatherPathForeverDB.nextID)
     GatherPathForeverDB = type(GatherPathForeverDB) == "table" and GatherPathForeverDB or {}
     local db = GatherPathForeverDB
+    if self.firstRun then db.whatsNew = self.WHATS_NEW.version end
     -- 1.1.0 started "pass within" at 50 yards; 1.1.1 starts it at 100
     if db.sight == 50 and not db.sight100 then db.sight = nil end
     db.sight100 = true
@@ -138,7 +180,12 @@ function GP:LoadSettings()
     end
     for k, r in pairs(self.RANGES) do
         if type(db[k]) ~= "number" then db[k] = self.DEFAULTS[k] end
+        local step = self.STEPS[k]
+        if step then db[k] = floor(db[k] / step + 0.5) * step end
         db[k] = max(r[1], min(r[2], db[k]))
+    end
+    for _, k in ipairs({ "worldStyle", "minimapStyle" }) do
+        if not self.LINE_STYLE_NAMES[db[k]] then db[k] = "solid" end
     end
     -- node names left out of every route (the skip list): { [name] = true }
     local skip = {}
@@ -335,6 +382,95 @@ function GP:SkippedNames()
     for name in pairs(self.db.skip) do list[#list + 1] = name end
     table.sort(list)
     return list
+end
+
+---------------------------------------------------------------------------
+-- Skill levels (since 1.24.0): the Herbalism or Mining skill each herb and
+-- vein needs, so New route can colour them like the game's skill colours
+-- (red: can't gather yet, orange: always a skill-up, yellow: usually, green:
+-- rarely, grey: never) and list only what you can gather. The game doesn't
+-- tell addons what a node needs, so it's this table (the original game's
+-- levels; nodes not in it get no colour). "Poor" and "Wilted" nodes count as
+-- the plain kind.
+---------------------------------------------------------------------------
+GP.NODE_SKILL = {
+    -- herbs
+    ["Peacebloom"] = 1, ["Silverleaf"] = 1, ["Earthroot"] = 15, ["Mageroyal"] = 50, ["Briarthorn"] = 70,
+    ["Stranglekelp"] = 85, ["Bruiseweed"] = 100, ["Wild Steelbloom"] = 115, ["Grave Moss"] = 120,
+    ["Kingsblood"] = 125, ["Liferoot"] = 150, ["Fadeleaf"] = 160, ["Goldthorn"] = 170,
+    ["Khadgar's Whisker"] = 185, ["Wintersbite"] = 195, ["Firebloom"] = 205, ["Purple Lotus"] = 210,
+    ["Arthas' Tears"] = 220, ["Sungrass"] = 230, ["Blindweed"] = 235, ["Ghost Mushroom"] = 245,
+    ["Gromsblood"] = 250, ["Golden Sansam"] = 260, ["Dreamfoil"] = 270, ["Mountain Silversage"] = 280,
+    ["Plaguebloom"] = 285, ["Icecap"] = 290, ["Black Lotus"] = 300,
+    -- ore
+    ["Copper Vein"] = 1, ["Tin Vein"] = 65, ["Incendicite Mineral Vein"] = 65, ["Silver Vein"] = 75,
+    ["Ooze Covered Silver Vein"] = 75, ["Lesser Bloodstone Deposit"] = 75, ["Iron Deposit"] = 125,
+    ["Indurium Mineral Vein"] = 150, ["Gold Vein"] = 155, ["Ooze Covered Gold Vein"] = 155,
+    ["Mithril Deposit"] = 175, ["Ooze Covered Mithril Deposit"] = 175, ["Truesilver Deposit"] = 230,
+    ["Ooze Covered Truesilver Deposit"] = 230, ["Dark Iron Deposit"] = 230, ["Small Thorium Vein"] = 245,
+    ["Ooze Covered Thorium Vein"] = 245, ["Rich Thorium Vein"] = 275, ["Ooze Covered Rich Thorium Vein"] = 275,
+    ["Hakkari Thorium Vein"] = 275,
+}
+GP.SKILL_KINDS = { ["Herb Gathering"] = true, ["Mining"] = true }
+-- colour name -> hex, and how far past the node's level each one lasts
+GP.SKILL_COLORS = { red = "ff4040", orange = "ff8040", yellow = "ffff00", green = "40c040", grey = "808080" }
+
+-- The skill a node needs, or nil if we don't know it
+function GP:NodeSkill(name)
+    if type(name) ~= "string" then return nil end
+    local req = self.NODE_SKILL[name]
+    if req then return req end
+    local plain = name:match("^Poor (.+)$") or name:match("^Wilted (.+)$")
+    return plain and self.NODE_SKILL[plain] or nil
+end
+
+-- "red", "orange", "yellow", "green" or "grey" for a skill against a node's level
+function GP.SkillColor(skill, req)
+    if skill < req then return "red" end
+    if skill < req + 25 then return "orange" end
+    if skill < req + 50 then return "yellow" end
+    if skill < req + 100 then return "green" end
+    return "grey"
+end
+
+-- This character's Herbalism or Mining skill (kind = GatherMate2's kind), or
+-- nil if it doesn't have that profession (or the game won't say)
+function GP:GatherSkill(kind)
+    if not (GetProfessions and GetProfessionInfo) then return nil end
+    local ok, p1, p2 = pcall(GetProfessions)
+    if not ok then return nil end
+    for _, index in ipairs({ p1 or false, p2 or false }) do
+        if index then
+            local ok2, rank, line = pcall(function(i)
+                local r = select(3, GetProfessionInfo(i))
+                local l = select(7, GetProfessionInfo(i))
+                return r, l
+            end, index)
+            if ok2 and type(line) == "number" and self.GATHER_SKILL_LINES[line] == kind
+                and type(rank) == "number" and not (issecretvalue and issecretvalue(rank)) then
+                return rank
+            end
+        end
+    end
+    return nil
+end
+
+-- A node's colour for this character: the colour name, and whether it can
+-- be gathered (nil, true for kinds and nodes we can't judge)
+function GP:NodeColor(kind, name, skills)
+    if not self.SKILL_KINDS[kind] then return nil, true end
+    local req = self:NodeSkill(name)
+    local skill
+    if skills then skill = skills[kind] else skill = self:GatherSkill(kind) end
+    if skill == nil or skill == false then
+        -- no such profession: can't gather it (when we know the professions at all)
+        local known = self:GatherKinds()
+        if next(known) and not known[kind] then return "red", false end
+        return nil, true
+    end
+    if not req then return nil, true end
+    local color = self.SkillColor(skill, req)
+    return color, color ~= "red"
 end
 
 -- What GatherMate2 knows on a map: { { kind =, name =, count =, skip = }, ... }, by kind then name
@@ -1403,6 +1539,52 @@ local function Paint(line, c, alpha, width)
     line:SetThickness(width)
 end
 
+-- Dashed and dotted lines (since 1.24.0): the pieces of one leg, `len` long,
+-- to draw. `walked` is how far along the loop the leg starts, so the pattern
+-- runs on round corners. Each piece is { from, to } along the leg (0..len).
+-- Dashes are 3 widths long with 2 widths between; dots are a width long
+-- (square) with 2 widths between; never under DASH_MIN pixels.
+GP.DASH_MIN = 3
+GP.MAX_DASHES = 4000   -- more than this on one map: the rest is drawn solid
+function GP.DashPieces(style, width, walked, len)
+    if style ~= "dashed" and style ~= "dotted" then return { { 0, len } } end
+    local on = style == "dashed" and max(GP.DASH_MIN * 2, width * 3) or max(1, width)
+    local off = max(GP.DASH_MIN, width * 2)
+    local period = on + off
+    local out = {}
+    local at = -(walked % period)   -- where the pattern's period that holds the leg's start began
+    while at < len do
+        local a, b = max(0, at), min(len, at + on)
+        if b > a then out[#out + 1] = { a, b } end
+        at = at + period
+    end
+    return out
+end
+
+-- Draws one leg a -> b in a line style. Pixels; `walked` as for DashPieces.
+-- clipA, clipB (optional): only the part between these points along the leg
+-- (0..len) is drawn (the minimap's edge). budget: { n = dashes left }.
+-- Returns the leg's length.
+local function DrawLeg(pool, rel, point, ax, ay, bx, by, color, alpha, width, style, walked, clipA, clipB, budget)
+    local dx, dy = bx - ax, by - ay
+    local len = sqrt(dx * dx + dy * dy)
+    if len <= 0 then return 0 end
+    clipA, clipB = clipA or 0, clipB or len
+    if style ~= "solid" and budget and budget.n <= 0 then style = "solid" end
+    for _, piece in ipairs(GP.DashPieces(style, width, walked, len)) do
+        local s, e = max(piece[1], clipA), min(piece[2], clipB)
+        if e > s then
+            local line = pool:Get()
+            Paint(line, color, alpha, width)
+            line:SetStartPoint(point, rel, ax + dx * s / len, ay + dy * s / len)
+            line:SetEndPoint(point, rel, ax + dx * e / len, ay + dy * e / len)
+            if budget and style ~= "solid" then budget.n = budget.n - 1 end
+        end
+    end
+    return len
+end
+GP.DrawLeg = DrawLeg
+
 -- The color a route's line is drawn in: its own, or the one picked for that map
 -- ("world" or "minimap") on the Display tab
 function GP:LineColor(route, where)
@@ -1680,6 +1862,7 @@ function Pin:Draw()
         -- the canvas is zoomed; keep lines the same width on screen
         local scale = self:GetEffectiveScale() / max(0.01, map:GetEffectiveScale())
         local alpha = db.worldAlpha / 100
+        local budget = { n = GP.MAX_DASHES }
         for _, route in ipairs(db.routes) do
             local p, n = route.points, GP:NodeCount(route)
             if route.shown and not route.working and n >= 2 then
@@ -1692,13 +1875,12 @@ function Pin:Draw()
                     for i = 1, n do
                         xs[i], ys[i] = (ox + p[2 * i - 1] * sx) * w, -(oy + p[2 * i] * sy) * h
                     end
+                    local walked = 0
                     for i = 1, n do
                         local j = i % n + 1
                         if not (n == 2 and i == 2) then
-                            local line = pool:Get()
-                            Paint(line, color, alpha, width)
-                            line:SetStartPoint("TOPLEFT", self, xs[i], ys[i])
-                            line:SetEndPoint("TOPLEFT", self, xs[j], ys[j])
+                            walked = walked + DrawLeg(pool, self, "TOPLEFT", xs[i], ys[i], xs[j], ys[j], color, alpha,
+                                width, db.worldStyle, walked, nil, nil, budget)
                         end
                     end
                     if db.arrows then
@@ -2026,6 +2208,26 @@ local function Project(p, n, at, w, h, pxPerYard, rotate, c, s)
 end
 GP.Project = Project
 
+-- A loop's legs (sx, sy pixels from the middle, n stops), the part of each
+-- inside the edge (clip: ClipCircle or ClipSquare, `inside` pixels), in a style
+local function DrawLegs(pool, rel, sx, sy, n, clip, inside, color, alpha, width, style, budget)
+    local walked = 0
+    for i = 1, n do
+        local j = i % n + 1
+        if not (n == 2 and i == 2) then
+            local dx, dy = sx[j] - sx[i], sy[j] - sy[i]
+            local len = sqrt(dx * dx + dy * dy)
+            local ax, ay, bx, by = clip(sx[i], sy[i], sx[j], sy[j], inside)
+            if ax and len > 0 then
+                local ca = sqrt((ax - sx[i]) ^ 2 + (ay - sy[i]) ^ 2)
+                local cb = sqrt((bx - sx[i]) ^ 2 + (by - sy[i]) ^ 2)
+                DrawLeg(pool, rel, "CENTER", sx[i], sy[i], sx[j], sy[j], color, alpha, width, style, walked, ca, cb, budget)
+            end
+            walked = walked + len
+        end
+    end
+end
+
 -- Redraws the minimap's lines if you've moved, turned or zoomed (or force)
 function GP:DrawMinimap(force)
     local f = self.mm
@@ -2051,8 +2253,9 @@ function GP:DrawMinimap(force)
 
     -- your place on each map that has a route showing
     local mc = db.minimapColor
-    local maps, key = {}, ("%.1f:%.3f:%.1f:%d:%d:%s:%.3f:%.3f:%.3f:%s:%s"):format(radius, facing, half, db.minimapWidth,
-        db.minimapAlpha, tostring(db.minimapRouteColor), mc[1], mc[2], mc[3], tostring(db.arrows), tostring(db.arrowsReverse)) .. ":" .. tostring(db.joinLine)
+    local maps, key = {}, ("%.1f:%.3f:%.1f:%.1f:%d:%s:%.3f:%.3f:%.3f:%s:%s"):format(radius, facing, half, db.minimapWidth,
+        db.minimapAlpha, tostring(db.minimapRouteColor), mc[1], mc[2], mc[3], tostring(db.arrows), tostring(db.arrowsReverse))
+        .. ":" .. tostring(db.joinLine) .. ":" .. db.minimapStyle
     for _, route in ipairs(db.routes) do
         if route.shown and not route.working and maps[route.mapID] == nil then
             local x, y = PlayerPos(route.mapID)
@@ -2072,6 +2275,7 @@ function GP:DrawMinimap(force)
     local size = max(7, db.minimapWidth * 3)
     local arrows = f.arrows
     local join   -- the nearest point of any route: { x, y, distance, color }
+    local budget = { n = self.MAX_DASHES }
     pool:Begin()
     arrows:Begin()
     for _, route in ipairs(db.routes) do
@@ -2083,18 +2287,7 @@ function GP:DrawMinimap(force)
             local color = self:LineColor(route, "minimap")
             -- every stop, in pixels from the minimap's middle (right and up)
             local sx, sy = Project(p, n, at, w, h, pxPerYard, rotate, c, s)
-            for i = 1, n do
-                local j = i % n + 1
-                if not (n == 2 and i == 2) then
-                    local ax, ay, bx, by = clip(sx[i], sy[i], sx[j], sy[j], inside)
-                    if ax then
-                        local line = pool:Get()
-                        Paint(line, color, alpha, db.minimapWidth)
-                        line:SetStartPoint("CENTER", f, ax, ay)
-                        line:SetEndPoint("CENTER", f, bx, by)
-                    end
-                end
-            end
+            DrawLegs(pool, f, sx, sy, n, clip, inside, color, alpha, db.minimapWidth, db.minimapStyle, budget)
             if db.joinLine then
                 local x, y, d = NearestOnLoop(sx, sy, n, 0, 0)
                 if x and (not join or d < join[3]) then join = { x, y, d, color } end
@@ -2335,11 +2528,14 @@ end
 
 function GP:OnShareMessage(prefix, text, channel, sender)
     local db = self.db
-    if not (db and db.hudShare) or prefix ~= self.SHARE_PREFIX then return end
-    if not (Readable(text) and Readable(sender) and type(text) == "string") then return end
+    if not db or prefix ~= self.SHARE_PREFIX then return end
+    if not (Readable(text) and Readable(sender) and type(text) == "string" and type(sender) == "string") then return end
     local me = UnitName and UnitName("player")
-    local short = type(sender) == "string" and sender:match("^([^%-]+)") or sender
+    local short = sender:match("^([^%-]+)") or sender
     if me and (sender == me or short == me) then return end
+    -- a piece of a shared route (Share.lua)
+    if text:sub(1, 3) == "R1:" then return self.OnRoutePiece and self:OnRoutePiece(text, sender, channel) end
+    if not db.hudShare then return end
     local mapID, x, y, k = text:match("^P1:(%d+):([%d%.]+):([%d%.]+):(%d+)$")
     mapID, x, y, k = tonumber(mapID), tonumber(x), tonumber(y), tonumber(k)
     if not (mapID and x and y and k) or x < 0 or x > 1 or y < 0 or y > 1 or not self.KINDS[k] then return end
@@ -2397,6 +2593,10 @@ function GP:SetupHud()
     f.arrows = LinePool(f, "ARTWORK")
     f.join = LinePool(f, "ARTWORK")
     f.me = LinePool(f, "OVERLAY")
+    f.bags = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")   -- "2 free bag slots", in red, when low
+    f.bags:SetPoint("TOP", f, "BOTTOM", 0, -4)
+    f.bags:SetTextColor(1, 0.31, 0.31)
+    f.bags:Hide()
     f:Hide()
     self.hud = f
     return f
@@ -2503,11 +2703,11 @@ function GP:DrawHud(force)
 
     local mc = db.minimapColor
     local maps, any = {}, false
-    local key = ("%d:%d:%d:%d:%s:%s:%.3f:%d:%d:%s:%.3f:%.3f:%.3f:%s:%s:%s:%d:%s:%s:%d"):format(size, db.hudYards,
+    local key = ("%d:%d:%d:%d:%s:%s:%.3f:%.1f:%d:%s:%.3f:%.3f:%.3f:%s:%s:%s:%d:%s:%s:%d"):format(size, db.hudYards,
         db.hudAlpha, db.hudY, tostring(db.hudRotate), tostring(db.hudNodes), facing, db.minimapWidth, db.minimapAlpha,
         tostring(db.minimapRouteColor), mc[1], mc[2], mc[3], tostring(db.arrows), tostring(db.arrowsReverse),
         tostring(db.joinLine), self.nodeVersion, tostring(db.hudPicked), tostring(db.hudPickedHide),
-        self.pickedVersion)
+        self.pickedVersion) .. ":" .. db.minimapStyle .. ":" .. tostring(self.bagsLow)
     local routes = db.routes
     for _, route in ipairs(routes) do
         if route.shown and not route.working and maps[route.mapID] == nil then
@@ -2561,6 +2761,7 @@ function GP:DrawHud(force)
     f.ring:Done()
 
     local join
+    local budget = { n = self.MAX_DASHES }
     f.dots:Begin(); f.pool:Begin(); f.arrows:Begin()
     local dot = self.HUD_DOT
     for _, route in ipairs(routes) do
@@ -2613,18 +2814,7 @@ function GP:DrawHud(force)
             end
             local sx, sy = Project(route.points, n, at, w, h, pxPerYard, rotate, c, s)
             if route.free then n = 0 end   -- no line, no arrows
-            for i = 1, n do
-                local j = i % n + 1
-                if not (n == 2 and i == 2) then
-                    local ax, ay, bx, by = ClipCircle(sx[i], sy[i], sx[j], sy[j], inside)
-                    if ax then
-                        local line = f.pool:Get()
-                        Paint(line, color, alpha, width)
-                        line:SetStartPoint("CENTER", f, ax, ay)
-                        line:SetEndPoint("CENTER", f, bx, by)
-                    end
-                end
-            end
+            DrawLegs(f.pool, f, sx, sy, n, ClipCircle, inside, color, alpha, width, db.minimapStyle, budget)
             if db.joinLine and n >= 2 then
                 local x, y, d = NearestOnLoop(sx, sy, n, 0, 0)
                 if x and (not join or d < join[3]) then join = { x, y, d, color } end
@@ -2646,6 +2836,11 @@ function GP:DrawHud(force)
         DrawJoin(f.join, f, join[1], join[2], inside, join[4], alpha, max(1, width - 1))
     end
     f.join:Done()
+
+    -- bags nearly full: how many slots are left, under the HUD
+    local low = self.bagsLow
+    if low then f.bags:SetText(low == 0 and "Bags full" or ("%d free bag slot%s"):format(low, low == 1 and "" or "s")) end
+    f.bags:SetShown(low ~= nil)
 
     -- you: an arrow in the middle, the way you face (straight up when it turns with you)
     f.me:Begin()
@@ -2673,6 +2868,10 @@ BINDING_HEADER_GATHERPATHFOREVER = "GatherPath Forever"
 BINDING_NAME_GATHERPATHFOREVER_HUD = "Show or hide the HUD"
 function GatherPathForever_ToggleHud()
     if GP.db then GP:ToggleHud(true) end
+end
+BINDING_NAME_GATHERPATHFOREVER_TRACKING = "Switch Find Herbs / Find Minerals"
+function GatherPathForever_SwitchTracking()
+    if GP.db then GP:SwitchTracking() end
 end
 BINDING_NAME_GATHERPATHFOREVER_TRAIL = "Start or stop recording a trail"
 function GatherPathForever_ToggleTrail()
@@ -2799,13 +2998,21 @@ function GP:ScanTest()
 end
 
 ---------------------------------------------------------------------------
--- TomTom waypoint (optional): TomTom's arrow points at the nearest stop of
--- the nearest route showing in your zone, then at each next stop the way the
--- arrows go, moving on once you're within TOMTOM_ARRIVE yards.
--- Only TomTom's public AddWaypoint / RemoveWaypoint are used, in pcall.
+-- Following a route (guidance): the stop you're riding to on the route
+-- showing in your zone, the nearest one to start with, then each next stop
+-- the way the arrows go, moving on once you're within db.arriveYards yards
+-- (20 until 1.24.0). Runs whenever a route is showing, so laps are timed and
+-- picked stops passed over with or without TomTom.
+-- TomTom waypoint (optional): TomTom's arrow points at that stop. Only
+-- TomTom's public AddWaypoint / RemoveWaypoint are used, in pcall.
 ---------------------------------------------------------------------------
-GP.TOMTOM_ARRIVE = 20    -- yards: this close to the stop and the waypoint moves on
 GP.TOMTOM_LOST = 250     -- yards: further than this from it, and a stop half as far away, starts again there
+GP.LAP_MIN_SECS = 30     -- a lap quicker than this isn't a lap (rode past stop 1 twice)
+
+function GP:ArriveYards()
+    local v = self.db and self.db.arriveYards
+    return type(v) == "number" and v or self.DEFAULTS.arriveYards
+end
 
 function GP:HasTomTom()
     return type(TomTom) == "table" and type(TomTom.AddWaypoint) == "function"
@@ -2841,6 +3048,177 @@ local function StopsInYards(route)
     return xs, ys, n, px * w, py * h
 end
 
+-- Skipping picked stops (since 1.24.0, db.skipPicked): each of a route's
+-- nodes belongs to the point of the loop nearest to it (within its "passes
+-- within" distance + PICK_YARDS). A point whose nodes were all just picked,
+-- by you or your group (the HUD's picked marks), is passed over. Points with
+-- no node of their own (bends round hills, taboo areas, along trails) never are.
+-- { [point] = { { x, y }, ... } }, cached on the route's points and the nodes.
+function GP:StopNodes(route)
+    local key = tostring(route.points) .. ":" .. #route.points .. ":" .. tostring(route.kinds) .. ":" .. self.nodeVersion
+    local cache = self.stopCache or setmetatable({}, { __mode = "k" })
+    self.stopCache = cache
+    local c = cache[route]
+    if c and c.key == key then return c.owned end
+    local owned = {}
+    local w, h = Yards(route.mapID)
+    local p, n = route.points, self:NodeCount(route)
+    local reach2 = ((route.sight or 0) + self.PICK_YARDS) ^ 2
+    for _, node in ipairs(self:HudNodes(route)) do
+        local nx, ny = node[1] * w, node[2] * h
+        local best, bd
+        for i = 1, n do
+            local d = (p[2 * i - 1] * w - nx) ^ 2 + (p[2 * i] * h - ny) ^ 2
+            if not bd or d < bd then best, bd = i, d end
+        end
+        if best and bd <= reach2 then
+            owned[best] = owned[best] or {}
+            table.insert(owned[best], { node[1], node[2] })
+        end
+    end
+    cache[route] = { key = key, owned = owned }
+    return owned
+end
+
+-- Were all of stop i's nodes picked lately? (false if it has none, or skipping is off)
+function GP:StopPicked(route, i)
+    local db = self.db
+    if not (db.skipPicked and #db.picked > 0) then return false end
+    local list = self:StopNodes(route)[i]
+    if not list then return false end
+    local w, h = Yards(route.mapID)
+    for _, node in ipairs(list) do
+        if not self:IsPicked(route.mapID, node[1], node[2], w, h) then return false end
+    end
+    return true
+end
+
+-- "4:05", "1:02:30"
+function GP.FormatClock(secs)
+    secs = floor((secs or 0) + 0.5)
+    local h, m, sec = floor(secs / 3600), floor(secs % 3600 / 60), secs % 60
+    if h > 0 then return ("%d:%02d:%02d"):format(h, m, sec) end
+    return ("%d:%02d"):format(m, sec)
+end
+
+-- Laps (since 1.24.0): a lap is timed from stop 1 round to stop 1 again,
+-- following the stops (reached, or passed over when picked). Going off
+-- somewhere else on the route (the "lost" jump) starts the lap again.
+function GP:EndLap(route, secs)
+    local s = self.session[route.id]
+    if not s then s = { nodes = 0, secs = 0 }; self.session[route.id] = s end
+    s.laps = (s.laps or 0) + 1
+    route.stats = route.stats or { total = 0 }
+    local best = route.stats.bestLap
+    local isBest = not best or secs < best
+    if isBest then route.stats.bestLap = secs end
+    if self.db.lapChat then
+        local note
+        if isBest and best then
+            note = (" - new best lap (was %s)."):format(self.FormatClock(best))
+        elseif isBest then
+            note = "."
+        else
+            note = (" (best %s)."):format(self.FormatClock(best))
+        end
+        Print(("lap %d on |cffffd100%s|r: %s%s"):format(s.laps, route.name, self.FormatClock(secs), note))
+    end
+    if self.RefreshConfig then self:RefreshConfig() end
+    return isBest
+end
+
+-- You reached (or passed over) stop i of the route being followed
+local function Passed(self, st, i, n)
+    if i ~= 1 then return end
+    local now = Now()
+    if st.lapAt and now - st.lapAt >= self.LAP_MIN_SECS then
+        self:EndLap(st.route, now - st.lapAt)
+    end
+    st.lapAt = now
+end
+
+-- The stop after i, passing over picked ones (each still counts as passed)
+local function Advance(self, st, i, n)
+    local rev = self.db.arrowsReverse
+    i = NextStop(n, i, rev)
+    for _ = 1, n - 1 do
+        if not self:StopPicked(st.route, i) then break end
+        Passed(self, st, i, n)
+        i = NextStop(n, i, rev)
+    end
+    return i
+end
+
+-- Starts following route at stop i (smart start: stop 1)
+function GP:FollowFrom(route, i)
+    local p = route.points
+    self.follow = { route = route, i = i, x = p[2 * i - 1], y = p[2 * i] }
+    return self.follow
+end
+
+-- Run a few times a second: moves on to the next stop, or starts or stops
+-- following. Returns the state ({ route, i, ... }) or nil.
+function GP:UpdateFollow()
+    local db = self.db
+    if not db then return nil end
+    local mapID = self:PlayerMap()
+    local arrive = self:ArriveYards()
+    local st = self.follow
+    -- still following a route here whose stop hasn't moved?
+    if st then
+        local r, kept = st.route, false
+        for _, other in ipairs(db.routes) do if other == r then kept = true break end end
+        if kept and r.shown and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2
+            and r.points[2 * st.i - 1] == st.x and r.points[2 * st.i] == st.y then
+            local xs, ys, n, px, py = StopsInYards(r)
+            if xs then
+                local i = st.i
+                local d = sqrt((xs[i] - px) ^ 2 + (ys[i] - py) ^ 2)
+                local near, nd = NearestStop(xs, ys, n, px, py)
+                if d > self.TOMTOM_LOST and nd < d / 2 then
+                    i, d = near, nd   -- gone off to another part of it: the lap starts again
+                    st.lapAt = nil
+                end
+                if d <= arrive then
+                    Passed(self, st, i, n)
+                    i = Advance(self, st, i, n)
+                elseif self:StopPicked(r, i) then
+                    -- the stop you're riding to was just picked (by you or your group): on to the next
+                    Passed(self, st, i, n)
+                    i = Advance(self, st, i, n)
+                end
+                st.i, st.x, st.y = i, r.points[2 * i - 1], r.points[2 * i]
+                return st
+            end
+        end
+    end
+    -- start: the nearest stop of any route showing in your zone
+    local route, i, bestD, bestN
+    for _, r in ipairs(db.routes) do
+        if r.shown and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2 then
+            local xs, ys, n, px, py = StopsInYards(r)
+            if xs then
+                local k, d = NearestStop(xs, ys, n, px, py)
+                if not bestD or d < bestD then route, i, bestD, bestN = r, k, d, n end
+            end
+        end
+    end
+    if not route then
+        self.follow = nil
+        return nil
+    end
+    st = self:FollowFrom(route, i)
+    if bestD <= arrive then
+        Passed(self, st, i, bestN)
+        i = Advance(self, st, i, bestN)
+    elseif self:StopPicked(route, i) then
+        Passed(self, st, i, bestN)
+        i = Advance(self, st, i, bestN)
+    end
+    st.i, st.x, st.y = i, route.points[2 * i - 1], route.points[2 * i]
+    return st
+end
+
 function GP:ClearWaypoint()
     local wp = self.wp
     self.wp = nil
@@ -2858,56 +3236,21 @@ local function SetWaypoint(self, route, i, n)
         title = title, from = "GatherPath Forever", persistent = false, silent = true,
         crazy = true, minimap = true, world = true,
         cleardistance = 0,   -- we move it on ourselves
-        arrivaldistance = self.TOMTOM_ARRIVE,
+        arrivaldistance = self:ArriveYards(),
     })
     self.wp = { route = route, i = i, x = x, y = y, uid = ok and uid or nil }
 end
 
--- Run every few frames: moves the waypoint on, or sets or clears it
+-- Run every few frames: follows the route, and puts TomTom's waypoint on
+-- the stop you're riding to (or clears it)
 function GP:UpdateWaypoint()
+    local st = self:UpdateFollow()
     local db = self.db
-    if not (db and db.tomtom and self:HasTomTom()) then
+    if not (db and db.tomtom and self:HasTomTom()) or not st then
         if self.wp then self:ClearWaypoint() end
         return
     end
-    local mapID = self:PlayerMap()
-    local wp = self.wp
-    local route, i
-    -- still following a route here whose stop hasn't moved?
-    if wp then
-        local r, kept = wp.route, false
-        for _, other in ipairs(db.routes) do if other == r then kept = true break end end
-        if kept and r.shown and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2
-            and r.points[2 * wp.i - 1] == wp.x and r.points[2 * wp.i] == wp.y then
-            local xs, ys, n, px, py = StopsInYards(r)
-            if xs then
-                i = wp.i
-                local d = sqrt((xs[i] - px) ^ 2 + (ys[i] - py) ^ 2)
-                local near, nd = NearestStop(xs, ys, n, px, py)
-                if d > self.TOMTOM_LOST and nd < d / 2 then i, d = near, nd end   -- gone off to another part of it
-                if d <= self.TOMTOM_ARRIVE then i = NextStop(n, i, db.arrowsReverse) end
-                SetWaypoint(self, r, i, n)
-                return
-            end
-        end
-    end
-    -- start: the nearest stop of any route showing in your zone
-    local bestD, bestN
-    for _, r in ipairs(db.routes) do
-        if r.shown and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2 then
-            local xs, ys, n, px, py = StopsInYards(r)
-            if xs then
-                local k, d = NearestStop(xs, ys, n, px, py)
-                if not bestD or d < bestD then route, i, bestD, bestN = r, k, d, n end
-            end
-        end
-    end
-    if not route then
-        if self.wp then self:ClearWaypoint() end
-        return
-    end
-    if bestD <= self.TOMTOM_ARRIVE then i = NextStop(bestN, i, db.arrowsReverse) end
-    SetWaypoint(self, route, i, bestN)
+    SetWaypoint(self, st.route, st.i, self:NodeCount(st.route))
 end
 
 function GP:ToggleTomTom()
@@ -2943,7 +3286,8 @@ function GP.CleanStats(st)
         out.best = { rate = b.rate, nodes = floor(b.nodes), secs = b.secs, when = type(b.when) == "number" and b.when or nil,
             copper = (type(b.copper) == "number" and b.copper > 0) and floor(b.copper) or nil }
     end
-    if out.total == 0 and not out.best then return nil end
+    if type(st.bestLap) == "number" and st.bestLap > 0 then out.bestLap = st.bestLap end
+    if out.total == 0 and not out.best and not out.bestLap then return nil end
     return out
 end
 
@@ -2992,10 +3336,13 @@ function GP:EndRun(route)
         route.stats = route.stats or { total = 0 }
         local best = route.stats.best
         if not best or rate > best.rate then
+            local before = self:BestHere(route.mapID)
             route.stats.best = { rate = rate, nodes = run.nodes, secs = secs, when = Now(),
                 copper = (run.copper or 0) > 0 and run.copper or nil }
-            Print(("new best run on |cffffd100%s|r: %d nodes in %s, %d an hour."):format(route.name, run.nodes,
-                self.FormatMinutes(secs), floor(rate + 0.5)))
+            local now = self:BestHere(route.mapID)
+            Print(("new best run on |cffffd100%s|r: %d nodes in %s, %d an hour.%s"):format(route.name, run.nodes,
+                self.FormatMinutes(secs), floor(rate + 0.5), (now == route and before ~= route)
+                and (" It's now your best route in %s."):format(self:MapName(route.mapID)) or ""))
             return true
         end
     end
@@ -3039,11 +3386,16 @@ end
 -- The route's stats in words, one line ("" if there's nothing yet)
 function GP:StatsText(route)
     local parts = {}
+    if self:BestHere(route.mapID) == route then parts[1] = "|cff60ff60Best here|r" end
     local s = self.session[route.id]
+    if s and s.nodes == 0 and (s.laps or 0) > 0 then
+        parts[#parts + 1] = ("this session %d lap%s"):format(s.laps, s.laps == 1 and "" or "s")
+    end
     if s and s.nodes > 0 then
         local secs = s.secs + (s.run and (s.run.last - s.run.start) or 0)
         local rate = s.run and self.RunRate(s.run.nodes, s.run.last - s.run.start)
         local text = ("This session %d node%s"):format(s.nodes, s.nodes == 1 and "" or "s")
+        if (s.laps or 0) > 0 then text = text .. (", %d lap%s"):format(s.laps, s.laps == 1 and "" or "s") end
         if (s.copper or 0) > 0 then text = text .. " (" .. self.FormatGold(s.copper) .. ")" end
         if secs >= 60 then text = text .. " in " .. self.FormatMinutes(secs) end
         if rate and s.run.last - s.run.start >= 60 then
@@ -3059,6 +3411,7 @@ function GP:StatsText(route)
         parts[#parts + 1] = ("best run %d an hour (%d in %s%s)"):format(floor(st.best.rate + 0.5), st.best.nodes,
             self.FormatMinutes(st.best.secs), gold and (", " .. self.FormatGold(gold) .. " an hour") or "")
     end
+    if st and st.bestLap then parts[#parts + 1] = "best lap " .. self.FormatClock(st.bestLap) end
     if st and st.total > 0 then parts[#parts + 1] = st.total .. " picked in all" end
     local text = table.concat(parts, "  -  ")
     return (text:gsub("^%l", string.upper))
@@ -3226,6 +3579,22 @@ function GP:OnLoot(text)
     end
 end
 
+-- Best here (since 1.24.0): in a zone with two or more routes, the one with
+-- the best run (most nodes an hour) is flagged on the Routes tab. nil when
+-- the zone has one route, or no best runs yet.
+function GP:BestHere(mapID)
+    local count, best = 0, nil
+    for _, r in ipairs(self.db.routes) do
+        if r.mapID == mapID then
+            count = count + 1
+            local b = r.stats and r.stats.best
+            if b and (not best or b.rate > best.stats.best.rate) then best = r end
+        end
+    end
+    if count < 2 then return nil end
+    return best
+end
+
 -- Clears a route's stats (saved and this session's)
 function GP:ResetStats(route)
     route.stats = nil
@@ -3254,6 +3623,113 @@ function GP:PrintStats()
     else
         print("  For gold an hour too, install a price addon: auxForever, Auctionator or TradeSkillMaster.")
     end
+end
+
+---------------------------------------------------------------------------
+-- Bags nearly full (since 1.24.0, db.bagWarn): while a route is showing
+-- where you are, a chat line (and a sound, db.bagSound) once your free bag
+-- slots drop to db.bagSlots, and again when they're full; the HUD shows
+-- the free slots in red meanwhile. Counts every bag you wear (and the
+-- reagent bag, where the game has one).
+---------------------------------------------------------------------------
+function GP:FreeSlots()
+    local get = (C_Container and C_Container.GetContainerNumFreeSlots) or rawget(_G, "GetContainerNumFreeSlots")
+    if type(get) ~= "function" then return nil end
+    local last = rawget(_G, "NUM_TOTAL_EQUIPPED_BAG_SLOTS") or rawget(_G, "NUM_BAG_SLOTS") or 4
+    local total, any = 0, false
+    for bag = 0, last do
+        local ok, free = pcall(get, bag)
+        if ok and Readable(free) and type(free) == "number" then total, any = total + free, true end
+    end
+    return any and total or nil
+end
+
+-- Is a route showing on the map you're on?
+function GP:OnRouteHere()
+    for _, r in ipairs(self.db.routes) do
+        if r.shown and not r.working and PlayerPos(r.mapID) then return true end
+    end
+    return false
+end
+
+local function Alert()
+    if not (GP.db.bagSound and PlaySound) then return end
+    local kit = rawget(_G, "SOUNDKIT")
+    pcall(PlaySound, type(kit) == "table" and kit.RAID_WARNING or 8959)
+end
+
+-- BAG_UPDATE_DELAYED and zone changes. Returns "low", "full" or nil (no warning).
+function GP:CheckBags()
+    local db = self.db
+    if not db then return nil end
+    local free = db.bagWarn and self:FreeSlots()
+    local was = self.bagsLow
+    self.bagsLow = free and free <= db.bagSlots and free or nil
+    if was ~= self.bagsLow then self:DrawHud(true) end
+    if not self.bagsLow then self.bagWarned = nil; return nil end
+    if not self:OnRouteHere() then return nil end
+    local said
+    if free == 0 and self.bagWarned ~= "full" then
+        Print("|cffff5050your bags are full.|r Nothing more fits until you make room.")
+        self.bagWarned, said = "full", "full"
+    elseif free > 0 and not self.bagWarned then
+        Print(("|cffff5050bags nearly full:|r %d free slot%s left."):format(free, free == 1 and "" or "s"))
+        self.bagWarned, said = "low", "low"
+    end
+    if said then Alert() end
+    return said
+end
+
+---------------------------------------------------------------------------
+-- Find Herbs / Find Minerals switch (since 1.24.0): a key binding (and
+-- /gpf track) that turns one tracking on and the other off, through the
+-- minimap's tracking list (C_Minimap.GetTrackingInfo / SetTracking).
+---------------------------------------------------------------------------
+GP.TRACKING = {
+    { kind = "Herb Gathering", spell = 2383, name = "Find Herbs" },
+    { kind = "Mining", spell = 2580, name = "Find Minerals" },
+}
+
+-- { [1] = { index, active } or nil, [2] = ... } for Find Herbs and Find Minerals
+function GP:TrackingState()
+    local out = {}
+    local M = C_Minimap
+    if not (M and M.GetNumTrackingTypes and M.GetTrackingInfo) then return out end
+    local ok, count = pcall(M.GetNumTrackingTypes)
+    if not (ok and type(count) == "number") then return out end
+    for i = 1, count do
+        local ok2, info = pcall(M.GetTrackingInfo, i)
+        if ok2 and type(info) == "table" then
+            for k, t in ipairs(self.TRACKING) do
+                if (Readable(info.spellID) and info.spellID == t.spell) or (Readable(info.name) and info.name == t.name) then
+                    out[k] = { index = i, active = Readable(info.active) and info.active == true }
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Switches to the other one. Returns the name of the one now on, or nil.
+function GP:SwitchTracking()
+    local M = C_Minimap
+    local st = self:TrackingState()
+    local herb, ore = st[1], st[2]
+    if not (herb or ore) or not (M and M.SetTracking) then
+        Print("this character knows neither Find Herbs nor Find Minerals (Herbalism or Mining).")
+        return nil
+    end
+    local want
+    if herb and ore then
+        want = (herb.active and not ore.active) and 2 or 1
+    else
+        want = herb and 1 or 2
+    end
+    local on, other = st[want], st[3 - want]
+    if other and other.active then pcall(M.SetTracking, other.index, false) end
+    if not on.active then pcall(M.SetTracking, on.index, true) end
+    Print(self.TRACKING[want].name .. " on.")
+    return self.TRACKING[want].name
 end
 
 ---------------------------------------------------------------------------
@@ -3367,7 +3843,7 @@ function GP:SmartStart(route)
     route.points = out
     route.reversed = not Clockwise(out) or nil   -- so Rebuild keeps this way round
     self.started[route.id] = true
-    if self.db.tomtom and self:HasTomTom() then SetWaypoint(self, route, 1, n) end   -- TomTom points at it
+    self:FollowFrom(route, 1)   -- guidance (and TomTom) on stop 1
     self:Changed()
     return sqrt((xs[first] - px) ^ 2 + (ys[first] - py) ^ 2), was ~= (route.reversed and true or false)
 end
@@ -3422,6 +3898,35 @@ function GP:StartHere()
 end
 
 ---------------------------------------------------------------------------
+-- What's New: once per version, a few seconds after logging in (or after
+-- combat ends, if you're fighting then). Its own tick box (db.whatsNewShow)
+-- stops it opening by itself for good.
+---------------------------------------------------------------------------
+function GP:WhatsNewDue()
+    return self.db and self.db.whatsNew ~= self.WHATS_NEW.version
+end
+
+function GP:WhatsNewLater()
+    if not self:WhatsNewDue() then return end
+    if not self.db.whatsNewShow then
+        self.db.whatsNew = self.WHATS_NEW.version   -- so turning it back on doesn't bring up old news
+        return
+    end
+    local function show()
+        if InCombatLockdown and InCombatLockdown() then self.whatsNewWaiting = true return end
+        self:ShowWhatsNew()
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(self.WHATS_NEW_DELAY, show) else show() end
+end
+
+-- Shows the window (Options.lua builds it) and remembers it was seen
+function GP:ShowWhatsNew()
+    self.whatsNewWaiting = nil
+    if self.db then self.db.whatsNew = self.WHATS_NEW.version end
+    if self.BuildWhatsNew then self:BuildWhatsNew():Show() end
+end
+
+---------------------------------------------------------------------------
 -- Redraw everything after a change
 ---------------------------------------------------------------------------
 function GP:Changed()
@@ -3447,7 +3952,7 @@ function GP:BuildMinimapButton()
     b:SetSize(31, 31)
     b:SetFrameStrata("MEDIUM")
     b:SetFrameLevel(8)
-    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
     b:RegisterForDrag("LeftButton")
     b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
     local icon = b:CreateTexture(nil, "BACKGROUND")
@@ -3461,6 +3966,8 @@ function GP:BuildMinimapButton()
     b:SetScript("OnClick", function(_, button)
         if button == "RightButton" then
             GP:ToggleLines()
+        elseif button == "MiddleButton" then
+            GP:SwitchTracking()
         else
             GP:OpenConfig()
         end
@@ -3480,6 +3987,7 @@ function GP:BuildMinimapButton()
         GameTooltip:AddLine(GP.LOGO_TEXT .. " " .. T.NAME)
         GameTooltip:AddLine("Left-click: routes and options", 1, 1, 1)
         GameTooltip:AddLine("Right-click: show or hide the lines", 1, 1, 1)
+        GameTooltip:AddLine("Middle-click: Find Herbs or Find Minerals", 1, 1, 1)
         GameTooltip:AddLine("Drag: move this button", 1, 1, 1)
         GameTooltip:Show()
     end)
@@ -3525,6 +4033,8 @@ local function Help()
     print("  |cffffd100/gpf start|r  start the route you're on from the stop ahead of you, the way you're facing")
     print("  |cffffd100/gpf stats|r  nodes (and gold, with a price addon) gathered on the routes in your zone: "
         .. "this session and your best run")
+    print("  |cffffd100/gpf whatsnew|r  what's new in this version")
+    print("  |cffffd100/gpf track|r  switch between Find Herbs and Find Minerals (or set a key for it)")
     print("  |cffffd100/gpf combine|r  combine GatherMate2 nodes saved more than once in the same place")
     print("  |cffffd100/gpf hud|r  turn the HUD in the middle of the screen on or off (|cffffd100/gpf hud on|r, "
         .. "|cffffd100/gpf hud off|r set it; all three work in a macro, or set a key for it)")
@@ -3573,6 +4083,10 @@ SlashCmdList.GATHERPATHFOREVER = function(msg)
         else
             GP:ToggleHud(true)
         end
+    elseif cmd == "whatsnew" or cmd == "news" then
+        GP:ShowWhatsNew()
+    elseif cmd == "track" or cmd == "tracking" then
+        GP:SwitchTracking()
     elseif cmd == "scantest" then
         GP:ScanTest()
     elseif cmd == "stats" then
@@ -3605,6 +4119,7 @@ pcall(events.RegisterEvent, events, "CHAT_MSG_LOOT")                   -- gold a
 pcall(events.RegisterEvent, events, "PLAYER_LOGOUT")                   -- runs under way count for the best run
 pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")             -- Only my professions on the HUD
 pcall(events.RegisterEvent, events, "SPELLS_CHANGED")
+pcall(events.RegisterEvent, events, "BAG_UPDATE_DELAYED")              -- bags nearly full
 if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, GP.SHARE_PREFIX)
 end
@@ -3626,6 +4141,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         if not GP:HasGatherMate() then
             Print("needs |cffffd100GatherMate2|r for its herb and ore nodes. Install it from CurseForge, then /reload.")
         end
+        GP:WhatsNewLater()
     elseif event == "PLAYER_SOFT_INTERACT_CHANGED" then
         GP:CheckSoftTarget()
     elseif event == "CHAT_MSG_ADDON" then
@@ -3634,6 +4150,9 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         if GP.db then GP:OnLoot(arg1) end
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
         GP:DrawHud(true)
+        if event == "PLAYER_REGEN_ENABLED" and GP.whatsNewWaiting then GP:ShowWhatsNew() end
+    elseif event == "BAG_UPDATE_DELAYED" then
+        if GP.db then GP:CheckBags() end
     elseif event == "SKILL_LINES_CHANGED" or event == "SPELLS_CHANGED" then
         GP.gatherKinds = nil   -- learned or dropped a profession
         GP:DrawHud()
@@ -3645,6 +4164,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
             GP:EndIdleRuns(true)   -- left the zone: its runs are over
             GP:PickFavourite()
             GP:StartZone()
+            GP:CheckBags()
         end
         GP:DrawMinimap(true)
         GP:DrawHud(true)

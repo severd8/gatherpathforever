@@ -1,5 +1,5 @@
 -- GatherPath Forever: the window (/gpf), in the shared look (Theme.lua).
--- Tabs down the left: Routes (the ones you have), New route, Taboo areas, Trails, Display, HUD.
+-- Tabs down the left: Routes (the ones you have), New route, Taboo areas, Trails, Display, Following, HUD.
 --
 -- Layout rules: rows 26 apart; a dropdown after a row label starts at DROP_X;
 -- lists that can grow (routes, kinds of node) scroll.
@@ -108,7 +108,7 @@ end
 GP.RoutesListed = RoutesListed
 
 local function BuildRoutes(p)
-    T.Note(p, "Every route you've made, by name.", 0, -4, PAGE_W - 130)
+    T.Note(p, "Every route you've made, by name.", 0, -4, PAGE_W - 220)
 
     local make = FlatButton(p, "New route", 110)
     make:SetPoint("TOPRIGHT", 0, 0)
@@ -117,6 +117,11 @@ local function BuildRoutes(p)
     end)
     T.Tooltip(make, "New route", "Make a route, starting in the zone you're in.")
     refs.routesNew = make
+    local import = FlatButton(p, "Import", 80)
+    import:SetPoint("RIGHT", make, "LEFT", -8, 0)
+    import:SetScript("OnClick", function() GP:OpenImport() end)
+    T.Tooltip(import, "Import", "Add a route someone shared with you: paste its line of text (it starts with GPR1).")
+    refs.routesImport = import
 
     local holder = CreateFrame("Frame", nil, p)
     holder:SetPoint("TOPLEFT", 0, -34)
@@ -141,7 +146,7 @@ local function BuildRoutes(p)
             function(b, cr, cg, cb) GP:SetRouteColor(b.route, cr, cg, cb) end,
             "Line color", "Click to pick the color of this route's line.")
         r.swatch:SetPoint("TOPLEFT", 10, -8)
-        r.name = T.EditBox(r, 164)
+        r.name = T.EditBox(r, 120)
         r.name:SetPoint("LEFT", r.swatch, "RIGHT", 8, 0)
         local function rename(self)
             if r.route and self:GetText() ~= r.route.name then GP:RenameRoute(r.route, self:GetText()) end
@@ -149,7 +154,7 @@ local function BuildRoutes(p)
         end
         r.name:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
         r.name:SetScript("OnEditFocusLost", rename)
-        r.edit = FlatButton(r, "Edit", 60, 20)
+        r.edit = FlatButton(r, "Edit", 54, 20)
         r.edit:SetPoint("LEFT", r.name, "RIGHT", 8, 0)
         r.edit:SetScript("OnClick", function(self)
             if self.disabled or not r.route then return end
@@ -158,7 +163,7 @@ local function BuildRoutes(p)
         T.Disabler(r.edit, { r.edit })
         T.Tooltip(r.edit, "Edit", "Change this route's zone, nodes, name and pass distance, "
             .. "then find its loop again.")
-        r.rebuild = FlatButton(r, "Rebuild", 76, 20)
+        r.rebuild = FlatButton(r, "Rebuild", 70, 20)
         r.rebuild:SetPoint("LEFT", r.edit, "RIGHT", 6, 0)
         r.rebuild:SetScript("OnClick", function(self)
             if self.disabled or not r.route then return end
@@ -167,7 +172,7 @@ local function BuildRoutes(p)
         T.Disabler(r.rebuild, { r.rebuild })
         T.Tooltip(r.rebuild, "Rebuild", "Reads this route's nodes from GatherMate2 again (it may know more by now) "
             .. "and finds the shortest loop again.")
-        r.reverse = FlatButton(r, "Reverse", 76, 20)
+        r.reverse = FlatButton(r, "Reverse", 70, 20)
         r.reverse:SetPoint("LEFT", r.rebuild, "RIGHT", 6, 0)
         r.reverse:SetScript("OnClick", function(self)
             if self.disabled or not r.route then return end
@@ -176,8 +181,17 @@ local function BuildRoutes(p)
         T.Disabler(r.reverse, { r.reverse })
         T.Tooltip(r.reverse, "Reverse", "Ride this loop the other way round. The arrows and the TomTom waypoint "
             .. "follow, and Rebuild keeps the new way round.")
-        r.delete = FlatButton(r, "Delete", 64, 20)
-        r.delete:SetPoint("LEFT", r.reverse, "RIGHT", 6, 0)
+        r.share = FlatButton(r, "Share", 58, 20)
+        r.share:SetPoint("LEFT", r.reverse, "RIGHT", 6, 0)
+        r.share:SetScript("OnClick", function(self)
+            if self.disabled or not r.route then return end
+            GP:OpenShare(r.route)
+        end)
+        T.Disabler(r.share, { r.share })
+        T.Tooltip(r.share, "Share", "Copy this route as one line of text, or send it to your party or a player "
+            .. "who has GatherPath. It goes as you ride it, in the same order.")
+        r.delete = FlatButton(r, "Delete", 60, 20)
+        r.delete:SetPoint("LEFT", r.share, "RIGHT", 6, 0)
         r.info = Text(r, "", "GameFontDisableSmall")
         r.info:SetPoint("TOPLEFT", 40, -38)
         r.info:SetWidth(INFO_W)
@@ -244,6 +258,7 @@ local function BuildRoutes(p)
             r.rebuild:SetDisabled(GP:Busy())
             r.edit:SetDisabled(route.working)
             r.reverse:SetDisabled(route.working or GP:NodeCount(route) < 3)
+            r.share:SetDisabled(route.working or GP:NodeCount(route) < 2)
         end
         for i = #routes + 1, #rows do rows[i]:Hide(); rows[i].route = nil end
         scroll:SetContent(PAGE_W - 16, math.max(1, y), true)
@@ -300,7 +315,7 @@ end
 
 local function BuildNew(p, page)
     T.RowLabel(p, "Zone", 0, 0)
-    local zone = T.Dropdown(p, 300, {}, function(k) return k and GP:MapName(k) or "Pick a zone" end,
+    local zone = T.Dropdown(p, 220, {}, function(k) return k and GP:MapName(k) or "Pick a zone" end,
         function() return newZone end, function(k)
             if k ~= newZone then newZone, picked = k, {} end
             GP:RefreshConfig()
@@ -308,7 +323,18 @@ local function BuildNew(p, page)
     zone:SetPoint("TOPLEFT", DROP_X, 0)
     zone.menuScroll = 300
     refs.newZone = zone
-    local here = FlatButton(p, "My zone", 90)
+    local only = T.LabeledSwitch(p, "Only what I can gather", 372, -4)
+    only:SetScript("OnClick", function(self)
+        GP.db.onlyGather = not self:IsOn()
+        GP:RefreshConfig()
+    end)
+    T.Tooltip(only, "Only what I can gather", "List only the herbs and ore this character can gather now: none "
+        .. "of the other profession, and none above your skill (red). Ones it hides are left out of the route.\n\n"
+        .. "Colours are your skill against the node, as in the game: |cffff4040red|r can't gather yet, "
+        .. "|cffff8040orange|r always a skill-up, |cffffff00yellow|r usually, |cff40c040green|r rarely, "
+        .. "|cff808080grey|r never.")
+    refs.onlyGather = only
+    local here = FlatButton(p, "My zone", 80)
     here:SetPoint("LEFT", zone, "RIGHT", 8, 0)
     here:SetScript("OnClick", function()
         local m = GP:PlayerMap()
@@ -485,7 +511,22 @@ local function BuildNew(p, page)
         page.title:SetText(editing and "Edit route" or "New route")
         zone.keys = GP:GatherZones()
         zone:Refresh()
-        local nodes = newZone and GP:ZoneNodes(newZone) or {}
+        only:SetOn(GP.db.onlyGather)
+        local all = newZone and GP:ZoneNodes(newZone) or {}
+        -- each herb and vein's skill colour; with Only what I can gather, the red ones go
+        local skills = {}
+        for kind in pairs(GP.SKILL_KINDS) do skills[kind] = GP:GatherSkill(kind) or false end
+        local nodes, hidden = {}, 0
+        for _, e in ipairs(all) do
+            local color, can = GP:NodeColor(e.kind, e.name, skills)
+            e.color = color
+            if GP.db.onlyGather and not can then
+                hidden = hidden + 1
+                if picked[e.kind] then picked[e.kind][e.name] = nil end
+            else
+                nodes[#nodes + 1] = e
+            end
+        end
         local yy, nh, ns_, col = 0, 0, 0, 0
         local lastKind
         for _, e in ipairs(nodes) do
@@ -497,7 +538,8 @@ local function BuildNew(p, page)
                 h:ClearAllPoints()
                 local top = yy - (nh > 1 and 6 or 0)
                 h:SetPoint("TOPLEFT", 0, top - 4)
-                h:SetText(GP:KindName(e.kind):upper())
+                local skill = skills[e.kind]
+                h:SetText(GP:KindName(e.kind):upper() .. (skill and ("  |cff8a8070(skill " .. skill .. ")|r") or ""))
                 h:Show()
                 h.all:ClearAllPoints()
                 h.all:SetPoint("TOPLEFT", PAGE_W - 30 - 84 - 8, top)   -- inside the list, not above its top
@@ -515,6 +557,8 @@ local function BuildNew(p, page)
             sw:SetPoint("TOPLEFT", col == 0 and 0 or COL2 - 10, yy)
             if e.skip then
                 sw.label:SetText(("|cff8a8070%s (%d) - skipped|r"):format(e.name, e.count))
+            elseif e.color then
+                sw.label:SetText(("|cff%s%s|r |cff8a8070(%d)|r"):format(GP.SKILL_COLORS[e.color], e.name, e.count))
             else
                 sw.label:SetText(("%s |cff8a8070(%d)|r"):format(e.name, e.count))
             end
@@ -543,9 +587,12 @@ local function BuildNew(p, page)
                 .. "Install it from CurseForge, then /reload.")
         elseif not newZone then
             note:SetText("Pick a zone above, or click My zone for the one you're in.")
-        elseif #nodes == 0 then
+        elseif #all == 0 then
             note:SetText("GatherMate2 has no nodes in " .. GP:MapName(newZone) .. " yet. Gather there (or import "
                 .. "GatherMate2 data), then come back.")
+        elseif #nodes == 0 then
+            note:SetText(("This character can't gather any of the %d kinds of node GatherMate2 has in %s yet. "
+                .. "Turn off Only what I can gather to see them."):format(hidden, GP:MapName(newZone)))
         else
             note:SetText("")
         end
@@ -877,10 +924,11 @@ end
 
 local function Slider(parent, text, x, y, key, suffix, tip)
     local r = GP.RANGES[key]
+    local step = GP.STEPS[key] or 1
     local s = T.Slider(parent, text, x, y, 244,
         function() return GP.db[key] end,
         function(v) GP.db[key] = v; GP:Changed() end,
-        r[1], r[2], suffix)
+        r[1], r[2], suffix, step, step < 1 and "%.1f" or nil)
     if tip then T.Tooltip(s, text, tip) end
     AddRefresher(s.Refresh)
     return s
@@ -909,8 +957,20 @@ local function LineColor(parent, x, y, where, place)
     return sw, swatch
 end
 
+-- A line style dropdown (Solid, Dashed, Dotted) for one map: key worldStyle or minimapStyle
+local function StyleDropdown(parent, x, y, key, place)
+    T.RowLabel(parent, "Style", x, y)
+    local dd = T.Dropdown(parent, 150, GP.LINE_STYLES, function(k) return GP.LINE_STYLE_NAMES[k] or k end,
+        function() return GP.db[key] end,
+        function(k) GP.db[key] = k; GP:Changed() end)
+    dd:SetPoint("TOPLEFT", x + 44, y)
+    T.Tooltip(dd, "Line style", "Solid, dashed or dotted lines " .. place .. ".")
+    AddRefresher(dd.Refresh)
+    return dd
+end
+
 local function BuildDisplay(p)
-    local card = Card(p, "Lines", 0, 0, PAGE_W, 214)
+    local card = Card(p, "Lines", 0, 0, PAGE_W, 248)
     refs.worldSwitch = Setting(card, "On the world map", 12, -30, "worldMap",
         "Draw the routes on the world map, on their zone's map (and thinner on the continent's).")
     refs.minimapSwitch = Setting(card, "On the minimap", COL2, -30, "minimap",
@@ -921,23 +981,10 @@ local function BuildDisplay(p)
     refs.minimapAlpha = Slider(card, "Minimap opacity", COL2, -108, "minimapAlpha", "%")
     refs.worldRouteColor, refs.worldColor = LineColor(card, 12, -152, "world", "on the world map")
     refs.minimapRouteColor, refs.minimapColor = LineColor(card, COL2, -152, "minimap", "on the minimap")
+    refs.worldStyle = StyleDropdown(card, 12, -214, "worldStyle", "on the world map")
+    refs.minimapStyle = StyleDropdown(card, COL2, -214, "minimapStyle", "on the minimap and the HUD")
 
-    local card4 = Card(p, "Following a route", 0, -220, PAGE_W, 90)
-    refs.arrowsSwitch = Setting(card4, "Show arrows", 12, -30, "arrows",
-        "Small arrows along every route's line, on the world map and the minimap, showing which way round to ride the loop.")
-    refs.arrowsReverse = Setting(card4, "Reverse direction", COL2, -30, "arrowsReverse",
-        "Turn the arrows round, to ride every loop the other way.")
-    AddRefresher(function() refs.arrowsReverse:SetAlpha(GP.db.arrows and 1 or 0.4) end)
-    refs.joinSwitch = Setting(card4, "Line to the route", 12, -60, "joinLine",
-        "A dashed line on the minimap from you to the nearest point of a route showing in your zone, "
-        .. "so you know where to join it. Gone once you're on the route.")
-    refs.tomtomSwitch = Setting(card4, "TomTom waypoint", COL2, -60, "tomtom",
-        "Needs the TomTom addon. Its arrow points to the nearest stop of the route showing in your zone, "
-        .. "then to each next stop the way the arrows go, moving on when you're within "
-        .. GP.TOMTOM_ARRIVE .. " yards. Also /gpf tomtom.")
-    AddRefresher(function() refs.tomtomSwitch:SetAlpha(GP:HasTomTom() and 1 or 0.4) end)
-
-    local card3 = Card(p, "Range circle", 0, -316, PAGE_W, 98)
+    local card3 = Card(p, "Range circle", 0, -254, PAGE_W, 98)
     refs.rangeSwitch = Setting(card3, "On the minimap", 12, -30, "range",
         "A circle round you on the minimap, as far as Find Herbs and Find Minerals show nodes, so you can see "
         .. "how close you need to get. Set the yards below.")
@@ -954,30 +1001,26 @@ local function BuildDisplay(p)
         "How far round you the circle is drawn. Find Herbs and Find Minerals show nodes about 100 yards away.")
     refs.rangeAlpha = Slider(card3, "Circle opacity", COL2, -58, "rangeAlpha", "%")
 
-    local card2 = Card(p, "More", 0, -420, PAGE_W, 78)
+    local card2 = Card(p, "More", 0, -358, PAGE_W, 56)
     Setting(card2, "Add new nodes to routes", 12, -30, "autoAdd",
         "When GatherMate2 records a node you just found, it joins the routes in that zone that have its kind, "
         .. "where it adds the least walking.")
     Setting(card2, "Minimap button", COL2, -30, "minimapButton",
         "The GatherPath button on the minimap: left-click opens this window, right-click shows or hides the lines.",
         function() GP:UpdateMinimapButton() end)
-    refs.smartStart = Setting(card2, "Smart start", 12, -54, "smartStart",
-        "When you come near a route, it starts at the stop you'll reach first and goes the way you're facing "
-        .. "(facing across it: toward the closer stop). The arrows and the TomTom waypoint follow. "
-        .. "Type /gpf start to do it again from where you are.")
 
     local restore = FlatButton(p, "Restore defaults", 150, 22)
-    restore:SetPoint("TOPLEFT", 0, -506)
-    T.Tooltip(restore, "Restore defaults", "Put every setting on this tab and the HUD tab back as it was to start. "
-        .. "Your routes are kept.")
+    restore:SetPoint("TOPLEFT", 0, -426)
+    T.Tooltip(restore, "Restore defaults", "Put every setting on this tab, the Following tab and the HUD tab back "
+        .. "as it was to start. Your routes are kept.")
     restore:SetScript("OnClick", function()
-        GP:Confirm("Put every setting on the Display and HUD tabs back as it was to start? Your routes are kept.",
-            "Restore", function() GP:RestoreDefaults() end)
+        GP:Confirm("Put every setting on the Display, Following and HUD tabs back as it was to start? "
+            .. "Your routes are kept.", "Restore", function() GP:RestoreDefaults() end)
     end)
     refs.restoreDefaults = restore
 
     local combine = FlatButton(p, "Combine duplicate nodes", 190, 22)
-    combine:SetPoint("TOPRIGHT", 0, -506)
+    combine:SetPoint("TOPRIGHT", 0, -426)
     T.Tooltip(combine, "Combine duplicate nodes", "GatherMate2 sometimes saves the same herb or vein more than "
         .. "once in one place, so its icons stack on the map. This runs GatherMate2's own Cleanup Database, which "
         .. "keeps one of each. Also /gpf combine.")
@@ -986,6 +1029,70 @@ local function BuildDisplay(p)
             "Combine", function() GP:CombineDuplicates() end)
     end)
     refs.combine = combine
+end
+
+---------------------------------------------------------------------------
+-- Following tab (since 1.24.0): riding a route (arrows, the line to it,
+-- TomTom, smart start, when to move on to the next stop, picked stops),
+-- laps and bags, and routes others share with you
+---------------------------------------------------------------------------
+local function StepSetting(parent, text, x, y, key, suffix, tip, zeroText)
+    local r = GP.RANGES[key]
+    local s = T.Slider(parent, text, x, y, 244,
+        function() return GP.db[key] end,
+        function(v) GP.db[key] = v; GP:Changed() end,
+        r[1], r[2], suffix, GP.STEPS[key] or 1, nil, zeroText)
+    if tip then T.Tooltip(s, text, tip) end
+    AddRefresher(s.Refresh)
+    return s
+end
+
+local function BuildFollowing(p)
+    local card = Card(p, "Following a route", 0, 0, PAGE_W, 160)
+    refs.arrowsSwitch = Setting(card, "Show arrows", 12, -30, "arrows",
+        "Small arrows along every route's line, on the world map and the minimap, showing which way round to ride the loop.")
+    refs.arrowsReverse = Setting(card, "Reverse direction", COL2, -30, "arrowsReverse",
+        "Turn the arrows round, to ride every loop the other way.")
+    AddRefresher(function() refs.arrowsReverse:SetAlpha(GP.db.arrows and 1 or 0.4) end)
+    refs.joinSwitch = Setting(card, "Line to the route", 12, -60, "joinLine",
+        "A dashed line on the minimap from you to the nearest point of a route showing in your zone, "
+        .. "so you know where to join it. Gone once you're on the route.")
+    refs.tomtomSwitch = Setting(card, "TomTom waypoint", COL2, -60, "tomtom",
+        "Needs the TomTom addon. Its arrow points to the nearest stop of the route showing in your zone, "
+        .. "then to each next stop the way the arrows go, moving on when you're as close as Next stop at. "
+        .. "Also /gpf tomtom.")
+    AddRefresher(function() refs.tomtomSwitch:SetAlpha(GP:HasTomTom() and 1 or 0.4) end)
+    refs.smartStart = Setting(card, "Smart start", 12, -90, "smartStart",
+        "When you come near a route, it starts at the stop you'll reach first and goes the way you're facing "
+        .. "(facing across it: toward the closer stop). The arrows and the TomTom waypoint follow. "
+        .. "Type /gpf start to do it again from where you are.")
+    refs.skipPicked = Setting(card, "Skip picked stops", COL2, -90, "skipPicked",
+        "When every node at the next stop was just picked, by you or your party or guild (the HUD's empty rings), "
+        .. "the TomTom waypoint and lap counting pass over it to the stop after. Stops with no nodes of their own, "
+        .. "like bends round a hill, are never passed over.")
+    refs.arriveYards = StepSetting(card, "Next stop at", 12, -120, "arriveYards", " yards",
+        "How close you get to a stop before the TomTom waypoint (and lap counting) moves on to the next one. "
+        .. "Bigger suits routes that pass within a long way of their nodes.")
+
+    local card2 = Card(p, "Laps and bags", 0, -166, PAGE_W, 124)
+    refs.lapChat = Setting(card2, "Lap times in chat", 12, -30, "lapChat",
+        "Each time you ride round a route, from its first stop back to it, chat says how long the lap took and "
+        .. "your best. The Routes tab keeps your best lap either way.")
+    T.Note(card2, "A lap counts when you ride round from the route's first stop (where smart start puts you) back "
+        .. "to it, following the stops.", 12, -56, 232)
+    refs.bagWarn = Setting(card2, "Bags nearly full", COL2, -30, "bagWarn",
+        "While a route is showing where you are, chat warns you when your bags are nearly full, and again when "
+        .. "they're full. The HUD shows the free slots left in red.")
+    refs.bagSound = Setting(card2, "With a sound", COL2, -56, "bagSound", "Play a warning sound too.")
+    refs.bagSlots = StepSetting(card2, "Warn at", COL2, -80, "bagSlots", " free",
+        "How many free bag slots are left when it warns you.", "Full")
+    AddRefresher(function()
+        refs.bagSound:SetAlpha(GP.db.bagWarn and 1 or 0.4)
+        refs.bagSlots:SetAlpha(GP.db.bagWarn and 1 or 0.4)
+    end)
+
+    T.Note(p, "Find Herbs / Find Minerals: middle-click the minimap button to switch between them, set a key in Key Bindings, AddOns, GatherPath "
+        .. "Forever, or type /gpf track. Restore defaults on the Display tab puts this tab's settings back too.", 0, -302, PAGE_W)
 end
 
 ---------------------------------------------------------------------------
@@ -1058,11 +1165,308 @@ local function BuildHud(p)
         refs.hudFree:SetAlpha(on and GP.db.hudNodes and 1 or 0.4)
         refs.hudMine:SetAlpha(on and GP.db.hudNodes and GP.db.hudFree and 1 or 0.4)
     end)
-    T.Note(p, "The HUD uses the minimap's line width, colors and opacity, and the arrows and line to the route "
-        .. "from the Display tab. It hides on flights. With no route showing in your zone it shows the zone's "
+    T.Note(p, "The HUD uses the minimap's line width, style, colors and opacity, and the arrows and line to the "
+        .. "route from the Following tab. When your bags are nearly full it shows the free slots under it. It hides on flights. With no route showing in your zone it shows the zone's "
         .. "herb and ore nodes (Without a route; only your own gathering profession's with Only my professions), or hides. "
         .. "Set a key for it in Key Bindings, AddOns, GatherPath Forever. "
         .. "Restore defaults on the Display tab puts these settings back too.", 0, -346, PAGE_W)
+end
+
+---------------------------------------------------------------------------
+-- Small windows of our own (in the shared look): Share, Import, a route
+-- offered by someone, What's New. Escape closes them.
+---------------------------------------------------------------------------
+local function SmallWindow(name, w, h, title)
+    local f = CreateFrame("Frame", name, UIParent)
+    f:SetSize(w, h)
+    f:SetPoint("CENTER", 0, 60)
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:EnableMouse(true)
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    f:Hide()
+    table.insert(UISpecialFrames, name)
+    T.Fill(f, C.win)
+    T.Border(f, C.edge)
+    f.title = Text(f, title, "GameFontNormalLarge", C.gold, 15)
+    f.title:SetPoint("TOPLEFT", 16, -14)
+    local x = FlatButton(f, "X", 22, 22)
+    x:SetPoint("TOPRIGHT", -10, -10)
+    x:SetScript("OnClick", function() f:Hide() end)
+    return f
+end
+
+-- A box for a long line of text, with a scroll bar if it's longer than fits
+local function TextBox(parent, x, y, w, h)
+    local holder = CreateFrame("Frame", nil, parent)
+    holder:SetPoint("TOPLEFT", x, y)
+    holder:SetSize(w, h)
+    T.Fill(holder, C.field)
+    T.Border(holder, C.fieldEdge)
+    local scroll = T.ScrollArea(holder, h - 8)
+    local eb = CreateFrame("EditBox", nil, scroll.child)
+    eb:SetMultiLine(true)
+    eb:SetAutoFocus(false)
+    eb:SetMaxLetters(0)
+    eb:SetFontObject(GameFontHighlightSmall)
+    eb:SetWidth(w - 24)
+    eb:SetPoint("TOPLEFT", 6, -4)
+    eb:SetTextInsets(0, 0, 0, 0)
+    eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    function holder.Fit()
+        local th = eb.GetHeight and eb:GetHeight() or h
+        scroll:SetContent(w - 16, math.max(h - 8, type(th) == "number" and th or 0), true)
+    end
+    eb:SetScript("OnTextChanged", holder.Fit)
+    holder:EnableMouse(true)
+    holder:SetScript("OnMouseDown", function() eb:SetFocus() end)
+    holder.edit = eb
+    return holder
+end
+
+-- Makes a TextBox hold text to copy: typing in it changes nothing, and
+-- clicking in it selects it all. box.SetCopy(text) puts text in it.
+local function CopyBox(box)
+    local text = ""
+    local eb = box.edit
+    eb:SetScript("OnTextChanged", function(self, user)
+        if user then self:SetText(text); self:HighlightText() end
+        box.Fit()
+    end)
+    eb:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    eb:SetScript("OnEditFocusLost", function(self) self:HighlightText(0, 0) end)
+    eb:SetScript("OnMouseUp", function(self) self:HighlightText() end)
+    function box.SetCopy(t)
+        if t == text then return end
+        text = t
+        eb:SetText(t)
+    end
+    return box
+end
+
+-- Send to party, a player's name and Send to player, in a row. get() is the
+-- route to send; sent() is called once it's on its way. Returns the three.
+local function SendRow(parent, x, y, get, sent)
+    local party = FlatButton(parent, "Send to party", 130, 24)
+    party:SetPoint("TOPLEFT", x, y)
+    party:SetScript("OnClick", function()
+        local route = get()
+        if route and GP:SendRoute(route, "PARTY") and sent then sent() end
+    end)
+    T.Tooltip(party, "Send to party", "Sends it to everyone in your party or raid who has GatherPath. "
+        .. "Each of them is asked whether to add it.")
+    local player = T.EditBox(parent, 140)
+    player:SetPoint("TOPLEFT", x + 144, y - 1)
+    local toPlayer = FlatButton(parent, "Send to player", 130, 24)
+    toPlayer:SetPoint("TOPLEFT", x + 296, y)
+    local function whisper()
+        local route = get()
+        if route and GP:SendRoute(route, "WHISPER", player:GetText()) and sent then sent() end
+    end
+    toPlayer:SetScript("OnClick", whisper)
+    player:SetScript("OnEnterPressed", function(self) self:ClearFocus(); whisper() end)
+    T.Tooltip(toPlayer, "Send to player", "Type a player's name in the box (Name-Realm for another realm). "
+        .. "They need GatherPath, and you in their party, guild or friends list. They're asked whether to add it.")
+    T.Note(parent, "Player name", x + 150, y - 36)
+    return party, player, toPlayer
+end
+
+-- Share: the route's text to copy, Send to party, Send to a player
+function GP:OpenShare(route)
+    local f = self.shareWindow
+    if not f then
+        f = SmallWindow("GatherPathForeverShare", 460, 270, "Share a route")
+        f.note = T.Note(f, "", 16, -40, 428)
+        f.box = CopyBox(TextBox(f, 16, -78, 428, 82))
+        f.copyNote = T.Note(f, "Press Ctrl+C to copy it, then paste it anywhere. Your friend clicks Import on the "
+            .. "Routes tab and pastes it there.", 16, -166, 428)
+        f.party, f.player, f.toPlayer = SendRow(f, 16, -204, function() return f.route end, function() f:Hide() end)
+        refs.share = f
+        self.shareWindow = f
+    end
+    f.route = route
+    f.note:SetText(("|cffffd100%s|r in %s: %d nodes, %s round."):format(route.name, self:MapName(route.mapID),
+        self:RouteNodes(route), self.FormatYards(route.length or self:RouteLength(route))))
+    f.box.SetCopy(self:ExportRoute(route))
+    f:Show()
+    f.box.edit:SetFocus()
+    f.box.edit:HighlightText()
+    return f
+end
+
+-- Import: paste a route's text
+function GP:OpenImport()
+    local f = self.importWindow
+    if not f then
+        f = SmallWindow("GatherPathForeverImport", 460, 220, "Import a route")
+        T.Note(f, "Paste a route someone shared (Ctrl+V). It's the line of text that starts with GPR1.", 16, -40, 428)
+        f.box = TextBox(f, 16, -64, 428, 100)
+        f.ok = FlatButton(f, "Import", 120, 24)
+        f.ok:SetPoint("BOTTOMRIGHT", -16, 14)
+        f.ok:SetScript("OnClick", function()
+            if GP:ImportRoute(f.box.edit:GetText()) then
+                f:Hide()
+                GP:OpenConfig("routes")
+            end
+        end)
+        f.cancel = FlatButton(f, "Cancel", 100, 24)
+        f.cancel:SetPoint("RIGHT", f.ok, "LEFT", -8, 0)
+        f.cancel:SetScript("OnClick", function() f:Hide() end)
+        refs.import = f
+        self.importWindow = f
+    end
+    f.box.edit:SetText("")
+    f:Show()
+    f.box.edit:SetFocus()
+    return f
+end
+
+-- Someone sent a route: add it?
+function GP:ShowOffer()
+    local f = self.offerWindow
+    local o = self.offers[1]
+    if not o then
+        if f then f:Hide() end
+        return nil
+    end
+    if not f then
+        f = SmallWindow("GatherPathForeverOffer", 400, 150, "A route for you")
+        f.text = Text(f, "", "GameFontHighlight")
+        f.text:SetPoint("TOPLEFT", 16, -42)
+        f.text:SetWidth(368)
+        f.text:SetWordWrap(true)
+        f.yes = FlatButton(f, "Add route", 120, 24)
+        f.yes:SetPoint("BOTTOMRIGHT", -16, 14)
+        f.yes:SetScript("OnClick", function() GP:AnswerOffer(true) end)
+        f.no = FlatButton(f, "No thanks", 100, 24)
+        f.no:SetPoint("RIGHT", f.yes, "LEFT", -8, 0)
+        f.no:SetScript("OnClick", function() GP:AnswerOffer(false) end)
+        -- Escape (or X) means no
+        f:SetScript("OnHide", function() if GP.offers[1] then GP:AnswerOffer(false) end end)
+        refs.offer = f
+        self.offerWindow = f
+    end
+    local d = o.data
+    local nodes = 0
+    for _, names in pairs(d.kinds) do for _ in pairs(names) do nodes = nodes + 1 end end
+    f.text:SetText(("|cffffd100%s|r wants to share a route with you:\n\n|cffffd100%s|r in %s, %d nodes."
+        .. "\n\nAdd it to your routes?"):format(o.from, d.name, self:MapName(d.mapID), d.nodes))
+    f:Show()
+    return f
+end
+
+-- What's New: the lines of GP.WHATS_NEW
+function GP:BuildWhatsNew()
+    local f = self.whatsNewWindow
+    if f then return f end
+    local lines = self.WHATS_NEW.lines
+    f = SmallWindow("GatherPathForeverWhatsNew", 460, 148 + #lines * 34, "What's new in GatherPath Forever "
+        .. self.WHATS_NEW.version)
+    local y = -44
+    for _, line in ipairs(lines) do
+        local dot = Text(f, "-", "GameFontHighlight", C.gold)
+        dot:SetPoint("TOPLEFT", 16, y)
+        local fs = Text(f, line, "GameFontHighlight")
+        fs:SetPoint("TOPLEFT", 28, y)
+        fs:SetWidth(414)
+        fs:SetWordWrap(true)
+        y = y - 34
+    end
+    local ok = FlatButton(f, "Got it", 110, 24)
+    ok:SetPoint("BOTTOMRIGHT", -16, 14)
+    ok:SetScript("OnClick", function() f:Hide() end)
+    local open = FlatButton(f, "Open GatherPath", 150, 24)
+    open:SetPoint("RIGHT", ok, "LEFT", -8, 0)
+    open:SetScript("OnClick", function() f:Hide(); GP:OpenConfig("routes") end)
+    local stop = T.LabeledSwitch(f, "Don't show these again", 16, -(80 + #lines * 34))
+    stop:SetScript("OnClick", function(self)
+        GP.db.whatsNewShow = self:IsOn()
+        self:SetOn(not GP.db.whatsNewShow)
+    end)
+    T.Tooltip(stop, "Don't show these again", "GatherPath won't open this window after updates any more. "
+        .. "/gpf whatsnew still shows it.")
+    f:SetScript("OnShow", function() stop:SetOn(not GP.db.whatsNewShow) end)
+    stop:SetOn(not GP.db.whatsNewShow)
+    f.stop = stop
+    T.Note(f, "Type /gpf whatsnew to see this again.", 16, -(64 + #lines * 34) + 10)
+    refs.whatsNew = f
+    self.whatsNewWindow = f
+    return f
+end
+
+---------------------------------------------------------------------------
+-- Sharing tab (since 1.24.0): copy or send a route, add one from its text,
+-- and whether others can send you theirs
+---------------------------------------------------------------------------
+local shareRoute   -- the id of the route picked to share
+
+local function BuildSharing(p)
+    local function picked()
+        for _, r in ipairs(GP.db.routes) do if r.id == shareRoute then return r end end
+    end
+    local function label(id)
+        for _, r in ipairs(GP.db.routes) do
+            if r.id == id then return r.name .. " - " .. GP:MapName(r.mapID) end
+        end
+        return "No routes yet"
+    end
+
+    local card = Card(p, "Share a route", 0, 0, PAGE_W, 232)
+    T.RowLabel(card, "Route", 12, -30)
+    local dd = T.Dropdown(card, 300, {}, label, function() return shareRoute end,
+        function(id) shareRoute = id; GP:RefreshConfig() end)
+    dd:SetPoint("TOPLEFT", DROP_X, -30)
+    dd.menuScroll = 300
+    refs.shareRoute = dd
+    local box = CopyBox(TextBox(card, 12, -62, PAGE_W - 24, 72))
+    refs.shareText = box
+    T.Note(card, "Click the text and press Ctrl+C to copy it, then paste it anywhere. Or send it straight to "
+        .. "players who have GatherPath:", 12, -142, PAGE_W - 24)
+    refs.shareParty, refs.sharePlayer, refs.shareToPlayer = SendRow(card, 12, -174, picked)
+
+    local card2 = Card(p, "Add a route", 0, -238, PAGE_W, 150)
+    T.Note(card2, "Paste a route someone shared (Ctrl+V). It's the line of text that starts with GPR1.",
+        12, -28, PAGE_W - 24)
+    local paste = TextBox(card2, 12, -48, PAGE_W - 24, 60)
+    refs.sharePaste = paste
+    local add = FlatButton(card2, "Import", 120, 24)
+    add:SetPoint("TOPLEFT", 12, -116)
+    add:SetScript("OnClick", function()
+        if GP:ImportRoute(paste.edit:GetText()) then
+            paste.edit:SetText("")
+            paste.edit:ClearFocus()
+        end
+    end)
+    refs.shareImport = add
+
+    local card3 = Card(p, "Routes others send me", 0, -394, PAGE_W, 84)
+    refs.shareAccept = Setting(card3, "Ask me about them", 12, -30, "shareAccept",
+        "When someone in your party, your guild or your friends list sends you a route, you're asked whether "
+        .. "to add it. Routes from anyone else are always turned down. "
+        .. "Turn this off and offers are turned down without asking.")
+    T.Note(card3, "Restore defaults on the Display tab leaves this as it is.", 12, -56, PAGE_W - 24)
+
+    AddRefresher(function()
+        if not (GP.config and GP.config.currentTab == "share") then return end
+        local keys = {}
+        for _, r in ipairs(RoutesListed()) do keys[#keys + 1] = r.id end
+        dd.keys = keys
+        if not picked() then
+            -- a route showing where you are, or else the first
+            shareRoute = keys[1]
+            local here = GP:PlayerMap()
+            for _, r in ipairs(RoutesListed()) do
+                if r.shown and r.mapID == here then shareRoute = r.id break end
+            end
+        end
+        dd:Refresh()
+        local route = picked()
+        box.SetCopy(route and GP:ExportRoute(route) or "")
+    end)
 end
 
 ---------------------------------------------------------------------------
@@ -1074,6 +1478,8 @@ local TABS = {
     { key = "taboo",   label = "Taboo areas", icon = "Interface\\Icons\\INV_Misc_Bone_Skull_01", build = BuildTaboo },
     { key = "trails",  label = "Trails",    icon = "Interface\\Icons\\Ability_Tracking", build = BuildTrails },
     { key = "display", label = "Display",   icon = "Interface\\Icons\\INV_Misc_Spyglass_03", build = BuildDisplay },
+    { key = "follow",  label = "Following", icon = "Interface\\Icons\\Ability_Hunter_Pathfinding", build = BuildFollowing },
+    { key = "share",   label = "Sharing",   icon = "Interface\\Icons\\INV_Letter_15", build = BuildSharing },
     { key = "hud",     label = "HUD",       icon = "Interface\\Icons\\INV_Misc_Eye_01", build = BuildHud },
 }
 GP.CONFIG_TABS = TABS
