@@ -37,6 +37,7 @@ Recommended: **[GatherMate2 Data (Wowhead Classic)](https://www.curseforge.com/w
 - **Time for a lap**: each route shows about how long one lap takes at your mount's speed (remembered from the last time you rode).
 - **Run stats**: every node you gather on a route counts. Each route shows this session's nodes and nodes an hour, and keeps your **best run** (most nodes an hour over 5 minutes or more). `/gpf stats` lists them.
 - **Gold an hour**: with a price addon (auxForever, Auctionator or TradeSkillMaster), run stats also show what your herbs, ore and gems are worth an hour. Without one, the stats just leave gold out.
+- **Only your professions' routes**: each character only sees the routes it can gather, herb routes with Herbalism and ore routes with Mining, without touching each route's own Show switch. A character with neither sees them all. Switch it off at the top of the **Routes** tab.
 - **Favourite route per zone**: mark one route as a zone's **Favourite**, and coming into that zone shows it and hides the zone's other routes. Leave them all off and nothing changes on its own.
 - **Reverse** a route to ride its loop the other way round; the arrows and the TomTom waypoint follow, and Rebuild keeps it.
 - **Smart start**: when you come near a route, it starts at the stop you'll reach first and goes the way you're facing. `/gpf start` does it again from where you are.
@@ -75,7 +76,7 @@ Recommended: **[GatherMate2 Data (Wowhead Classic)](https://www.curseforge.com/w
 
 | Tab | What's there |
 |---|---|
-| **Routes** | Every route, sorted by name: color, name (click to rename), Edit, Rebuild, Reverse, Share, Delete, zone, nodes, length in yards, time for a lap, run stats, best here, show, favourite; Import and New route at the top |
+| **Routes** | Every route, sorted by name: color, name (click to rename), Edit, Rebuild, Reverse, Share, Delete, zone, nodes, length in yards, time for a lap, run stats, best here, show, favourite; Only my professions, Import and New route at the top |
 | **New route** | Zone, Only what I can gather, the nodes GatherMate2 knows there coloured by your skill (with Select all for each kind; right-click one to skip it), name, route passes within, lap time, Make route. Starts blank each time; Edit fills it in from a route |
 | **Taboo areas** | Zone, Draw a taboo area, show them on the world map (red, hatched), and each area in the zone with its size, Show and Delete |
 | **Trails** | Zone, Record a trail / Stop recording, show them on the world map (orange), Go round mountains, cliffs and lakes, and each trail in the zone with its length, Show and Delete |

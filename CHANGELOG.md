@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.0
+
+- **Only my professions for routes.** Routes are shared by all your characters, so a herb route used to show on your miner too, and you had to switch routes on and off every time you swapped character. Now each character only sees the routes it can gather: herb routes hide on a character without Herbalism, ore routes on one without Mining, on the world map, the minimap, the HUD and for guidance. A route with both herbs and ore shows if you know either, and a character with neither profession still sees every route. Your own **Show** switches stay just as you set them, so the herb route is back the moment you log in on your herbalist. A hidden route says so on the **Routes** tab. It's on to start: switch it off with **Only my professions** at the top of the Routes tab. Thanks to godofjesters for the idea.
+- A zone's **Favourite** route only switches the routes this character can see, and another profession's favourite leaves your routes alone.
+
 ## 1.24.0
 
 A batch of ideas from dpyron325. Thanks!

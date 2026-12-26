@@ -56,6 +56,7 @@ GP.DEFAULTS = {
     hudSoft = false,       -- turn on the game's soft targeting to spot nodes that are up near you
     hudFree = true,        -- with no route showing in your zone, the HUD shows every herb and ore node there
     hudMine = true,        -- ...only herbs if you know Herbalism, only ore if you know Mining (both or neither: both)
+    routesMine = true,     -- routes of a gathering profession this character hasn't got are hidden on it
     tabooShow = true,      -- taboo areas drawn (red, hatched) on the world map
     trailShow = true,      -- recorded trails drawn on the world map
     terrain = true,        -- routes walk round mountains, cliffs and lakes (Terrain/Map*.lua walking grids)
@@ -1865,7 +1866,7 @@ function Pin:Draw()
         local budget = { n = GP.MAX_DASHES }
         for _, route in ipairs(db.routes) do
             local p, n = route.points, GP:NodeCount(route)
-            if route.shown and not route.working and n >= 2 then
+            if GP:Showing(route) and not route.working and n >= 2 then
                 local ox, oy, sx, sy, own = Placement(route.mapID, shownMap)
                 if ox then
                     -- thinner on a bigger map, where the route is small
@@ -2256,8 +2257,10 @@ function GP:DrawMinimap(force)
     local maps, key = {}, ("%.1f:%.3f:%.1f:%.1f:%d:%s:%.3f:%.3f:%.3f:%s:%s"):format(radius, facing, half, db.minimapWidth,
         db.minimapAlpha, tostring(db.minimapRouteColor), mc[1], mc[2], mc[3], tostring(db.arrows), tostring(db.arrowsReverse))
         .. ":" .. tostring(db.joinLine) .. ":" .. db.minimapStyle
+    if db.routesMine then self:GatherKinds() end   -- (may bump gatherVersion)
+    key = key .. ":" .. tostring(db.routesMine) .. ":" .. (self.gatherVersion or 0)
     for _, route in ipairs(db.routes) do
-        if route.shown and not route.working and maps[route.mapID] == nil then
+        if GP:Showing(route) and not route.working and maps[route.mapID] == nil then
             local x, y = PlayerPos(route.mapID)
             maps[route.mapID] = x and { x, y } or false
             if x then key = key .. (":%d:%.5f:%.5f"):format(route.mapID, x, y) end
@@ -2281,7 +2284,7 @@ function GP:DrawMinimap(force)
     for _, route in ipairs(db.routes) do
         local at = maps[route.mapID]
         local n = self:NodeCount(route)
-        if at and route.shown and not route.working and n >= 2 then
+        if at and GP:Showing(route) and not route.working and n >= 2 then
             local w, h = Yards(route.mapID)
             local p = route.points
             local color = self:LineColor(route, "minimap")
@@ -2448,7 +2451,7 @@ function GP:CheckSoftTarget()
     if not (ok3 and Readable(name) and type(name) == "string" and name ~= "") then return end
     local best, bestD, bestMap
     for _, route in ipairs(db.routes) do
-        if route.shown and not route.working then
+        if GP:Showing(route) and not route.working then
             local px, py = PlayerPos(route.mapID)
             if px then
                 local w, h = Yards(route.mapID)
@@ -2649,6 +2652,13 @@ function GP:GatherKinds()
         if not kinds[kind] and Known(id) then kinds[kind] = true end
     end
     self.gatherKinds, self.gatherKindsAt = kinds, now
+    -- a different answer (learned a profession, or they loaded after login):
+    -- the minimap and HUD keys carry gatherVersion, so they draw again
+    local sig = (kinds["Herb Gathering"] and "H" or "") .. (kinds.Mining and "M" or "")
+    if sig ~= self.gatherSig then
+        self.gatherSig = sig
+        self.gatherVersion = (self.gatherVersion or 0) + 1
+    end
     return kinds
 end
 
@@ -2663,6 +2673,32 @@ function GP:FreeKinds()
         if not any or mine[k] then list[#list + 1] = k end
     end
     return list
+end
+
+-- Only my professions for routes (since 1.25.0, db.routesMine, Routes tab):
+-- route.shown is account-wide, so a herb route would show on a mining alt
+-- too. A route is for this character unless every kind it has nodes of is
+-- Herbalism or Mining and the character knows neither of those. A route with
+-- fishing or treasure, or one with both herbs and ore and either profession
+-- known, stays. Knowing no gathering profession (or not being able to tell)
+-- shows everything, as the HUD does. route.shown is never changed.
+GP.PROFESSION_KINDS = { ["Herb Gathering"] = true, Mining = true }
+function GP:ForMe(route)
+    if route.free or not (self.db and self.db.routesMine) then return true end
+    local known = self:GatherKinds()
+    if not (known["Herb Gathering"] or known.Mining) then return true end
+    local any = false
+    for kind, names in pairs(route.kinds or {}) do
+        if next(names) then
+            if not self.PROFESSION_KINDS[kind] or known[kind] then return true end
+            any = true
+        end
+    end
+    return not any
+end
+-- Drawn and followed: switched on, and for this character
+function GP:Showing(route)
+    return route.shown and self:ForMe(route) or false
 end
 
 function GP:FreeRoute(mapID)
@@ -2708,9 +2744,11 @@ function GP:DrawHud(force)
         tostring(db.minimapRouteColor), mc[1], mc[2], mc[3], tostring(db.arrows), tostring(db.arrowsReverse),
         tostring(db.joinLine), self.nodeVersion, tostring(db.hudPicked), tostring(db.hudPickedHide),
         self.pickedVersion) .. ":" .. db.minimapStyle .. ":" .. tostring(self.bagsLow)
+    if db.routesMine or db.hudMine then self:GatherKinds() end   -- (may bump gatherVersion)
+    key = key .. ":" .. tostring(db.routesMine) .. ":" .. (self.gatherVersion or 0)
     local routes = db.routes
     for _, route in ipairs(routes) do
-        if route.shown and not route.working and maps[route.mapID] == nil then
+        if GP:Showing(route) and not route.working and maps[route.mapID] == nil then
             local x, y = PlayerPos(route.mapID)
             maps[route.mapID] = x and { x, y } or false
             if x then key = key .. (":%d:%.5f:%.5f"):format(route.mapID, x, y); any = true end
@@ -2767,7 +2805,7 @@ function GP:DrawHud(force)
     for _, route in ipairs(routes) do
         local at = maps[route.mapID]
         local n = self:NodeCount(route)
-        if at and route.shown and not route.working and (n >= 2 or route.free) then
+        if at and GP:Showing(route) and not route.working and (n >= 2 or route.free) then
             local w, h = Yards(route.mapID)
             local color = self:LineColor(route, "minimap")
             if db.hudNodes then
@@ -3168,7 +3206,7 @@ function GP:UpdateFollow()
     if st then
         local r, kept = st.route, false
         for _, other in ipairs(db.routes) do if other == r then kept = true break end end
-        if kept and r.shown and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2
+        if kept and self:Showing(r) and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2
             and r.points[2 * st.i - 1] == st.x and r.points[2 * st.i] == st.y then
             local xs, ys, n, px, py = StopsInYards(r)
             if xs then
@@ -3195,7 +3233,7 @@ function GP:UpdateFollow()
     -- start: the nearest stop of any route showing in your zone
     local route, i, bestD, bestN
     for _, r in ipairs(db.routes) do
-        if r.shown and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2 then
+        if self:Showing(r) and not r.working and r.mapID == mapID and self:NodeCount(r) >= 2 then
             local xs, ys, n, px, py = StopsInYards(r)
             if xs then
                 local k, d = NearestStop(xs, ys, n, px, py)
@@ -3304,7 +3342,7 @@ function GP:StatsRoute(mapID, kind, x, y, name)
     local px, py = x * w, y * h
     local best, bestD
     for _, r in ipairs(self.db.routes) do
-        local names = r.mapID == mapID and r.shown and not r.working and r.kinds[kind]
+        local names = r.mapID == mapID and self:Showing(r) and not r.working and r.kinds[kind]
         if names and (name == nil or names[name]) and self:NodeCount(r) >= 2 then
             local p, xs, ys = r.points, {}, {}
             local n = self:NodeCount(r)
@@ -3647,7 +3685,7 @@ end
 -- Is a route showing on the map you're on?
 function GP:OnRouteHere()
     for _, r in ipairs(self.db.routes) do
-        if r.shown and not r.working and PlayerPos(r.mapID) then return true end
+        if self:Showing(r) and not r.working and PlayerPos(r.mapID) then return true end
     end
     return false
 end
@@ -3762,10 +3800,11 @@ function GP:PickFavourite()
     if self.pickedZone and info and info.parentMapID == self.pickedZone then return false end
     self.pickedZone = mapID
     local fav = self:FavouriteOn(mapID)
-    if not fav then return false end
+    -- (Only my professions: another profession's favourite, and its routes, are left alone)
+    if not fav or not self:ForMe(fav) then return false end
     local changed = false
     for _, r in ipairs(self.db.routes) do
-        if r.mapID == mapID then
+        if r.mapID == mapID and self:ForMe(r) then
             local want = r == fav
             if r.shown ~= want then r.shown = want; changed = true end
         end
@@ -3854,7 +3893,7 @@ function GP:AutoStart()
     local db = self.db
     if not (db and db.smartStart) then return end
     for _, r in ipairs(db.routes) do
-        if r.shown and not r.working and not self.started[r.id] and self:NodeCount(r) >= 3 then
+        if self:Showing(r) and not r.working and not self.started[r.id] and self:NodeCount(r) >= 3 then
             local xs, ys, n, px, py = StopsInYards(r)
             if xs then
                 local _, _, d = NearestOnLoop(xs, ys, n, px, py)
@@ -3879,7 +3918,7 @@ end
 function GP:StartHere()
     local best, bestD
     for _, r in ipairs(self.db.routes) do
-        if r.shown and not r.working and self:NodeCount(r) >= 3 then
+        if self:Showing(r) and not r.working and self:NodeCount(r) >= 3 then
             local xs, ys, n, px, py = StopsInYards(r)
             if xs then
                 local _, _, d = NearestOnLoop(xs, ys, n, px, py)
@@ -4155,7 +4194,11 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
         if GP.db then GP:CheckBags() end
     elseif event == "SKILL_LINES_CHANGED" or event == "SPELLS_CHANGED" then
         GP.gatherKinds = nil   -- learned or dropped a profession
-        GP:DrawHud()
+        if GP.db then
+            local was = GP.gatherVersion
+            GP:GatherKinds()
+            if GP.gatherVersion ~= was then GP:Changed() else GP:DrawHud() end
+        end
     elseif event == "PLAYER_LOGOUT" then
         if GP.db then for _, r in ipairs(GP.db.routes) do GP:EndRun(r) end end
         if GP.recording then GP:StopTrail() end   -- keep what was walked

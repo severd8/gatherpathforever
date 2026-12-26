@@ -108,7 +108,17 @@ end
 GP.RoutesListed = RoutesListed
 
 local function BuildRoutes(p)
-    T.Note(p, "Every route you've made, by name.", 0, -4, PAGE_W - 220)
+    local mine = T.LabeledSwitch(p, "Only my professions", 0, -4)
+    mine:SetScript("OnClick", function(self)
+        GP.db.routesMine = not self:IsOn()
+        GP:Changed()
+    end)
+    T.Tooltip(mine, "Only my professions", "Hide herb routes on a character without Herbalism, and ore routes "
+        .. "on one without Mining, on the maps, the HUD and for guidance. A route with herbs and ore shows if you "
+        .. "know either. A character with neither profession sees every route. Each route's Show switch stays "
+        .. "as you set it.")
+    AddRefresher(function() mine:SetOn(GP.db.routesMine) end)
+    refs.routesMine = mine
 
     local make = FlatButton(p, "New route", 110)
     make:SetPoint("TOPRIGHT", 0, 0)
@@ -235,6 +245,7 @@ local function BuildRoutes(p)
             r.swatch:Paint(route.color)
             if not r.name:HasFocus() then r.name:SetText(route.name) end
             r.show:SetOn(route.shown)
+            r.show:SetAlpha(GP:ForMe(route) and 1 or 0.4)   -- hidden here by Only my professions
             r.fav:SetOn(route.favourite)
             if route.working then
                 r.info:SetText("Working out the shortest loop...")
@@ -251,6 +262,9 @@ local function BuildRoutes(p)
                     .. ((route.sight or 0) > 0 and ("  -  passes within " .. route.sight .. " yards") or "")
                 local stats = GP:StatsText(route)
                 local line3 = "\n" .. (stats ~= "" and stats or "No nodes gathered on it yet")
+                if not GP:ForMe(route) then
+                    line3 = line3 .. "  -  |cffff8040hidden: not this character's profession|r"
+                end
                 r.info:SetText(("%s  -  %d nodes  -  %s round  -  %s%s%s"):format(GP:MapName(route.mapID),
                     GP:RouteNodes(route),
                     GP.FormatYards(route.length or GP:RouteLength(route)), table.concat(kinds, ", "), line2, line3))

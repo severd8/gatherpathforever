@@ -1167,7 +1167,7 @@ end
 local listed = {}
 for _, k in ipairs(GP.DISPLAY_KEYS) do listed[k] = true end
 local notOnTab = { minimapAngle = true, sight = true, nextColor = true, tabooShow = true, trailShow = true,
-    terrain = true, onlyGather = true, shareAccept = true, whatsNewShow = true }
+    terrain = true, onlyGather = true, shareAccept = true, whatsNewShow = true, routesMine = true }
 for k in pairs(GP.DEFAULTS) do
     check(listed[k] or notOnTab[k], k .. ": every setting on the tab is restored")
 end
@@ -3549,6 +3549,91 @@ do
     GatherPathForeverDB = was
     GP:LoadSettings()
     C_Timer = nil
+end
+
+STEP("1.25.0: Only my professions hides other professions' routes")
+do
+    local keep, wasMap, wasRadius = GP.db.routes, WorldMapFrame:GetMapID(), VIEW_RADIUS
+    local px, py, pm = PLAYER.x, PLAYER.y, PLAYER.map
+    local function R(id, name, kinds, points)
+        return { id = id, mapID = E, name = name, shown = true, color = { 1, 1, 1 }, kinds = kinds, points = points }
+    end
+    local herb = R(951, "Herbs", { ["Herb Gathering"] = { Peacebloom = true } },
+        { 0.40, 0.40, 0.60, 0.40, 0.60, 0.60, 0.40, 0.60 })
+    local ore = R(952, "Ore", { Mining = { ["Copper Vein"] = true } }, { 0.3, 0.3, 0.7, 0.7, 0.3, 0.7 })
+    local both = R(953, "Both", { ["Herb Gathering"] = { Peacebloom = true }, Mining = { ["Copper Vein"] = true } },
+        { 0.45, 0.45, 0.55, 0.45, 0.55, 0.55 })
+    local fish = R(954, "Fish", { Fishing = { ["Floating Wreckage"] = true } }, { 0.2, 0.2, 0.25, 0.25, 0.2, 0.3 })
+    GP.db.routes = { herb, ore, both, fish }
+    PLAYER.map, PLAYER.x, PLAYER.y = E, 0.5, 0.5
+    VIEW_RADIUS = 5000
+    WorldMapFrame:Show()
+    WorldMapFrame:SetMapID(E)
+    GP.gatherKinds = nil
+    GP:Changed()
+    local function Lines() return #Shown(GP.provider.pin.pool), #Shown(GP.mm.pool) end
+    check(GP.DEFAULTS.routesMine == true, "on to start")
+    local w0, m0 = Lines()
+    check(w0 > 0 and m0 > 0, "lines drawn")
+    check(GP:Showing(herb) and GP:Showing(ore) and GP:Showing(both), "no gathering profession: every route")
+    local profs = { 186 }   -- Mining
+    GetProfessions = function() return profs[1] and 1 or nil, profs[2] and 2 or nil end
+    GetProfessionInfo = function(i) return "P", 0, 1, 300, 1, 0, profs[i] end
+    FireEvent("SKILL_LINES_CHANGED")
+    check(not GP:Showing(herb) and herb.shown == true, "a miner: the herb route hides, its own switch left on")
+    check(GP:Showing(ore) and GP:Showing(both) and GP:Showing(fish), "ore, herbs and ore, and fishing stay")
+    local w1, m1 = Lines()
+    check(w1 == w0 - 4 and m1 < m0, "its lines leave the world map and minimap at once")
+    check(GP:StatsRoute(E, "Herb Gathering", 0.40, 0.40, "Peacebloom") == both, "its herbs count for the route showing")
+    -- the Routes tab: the switch, and the row says why
+    GP:OpenConfig("routes")
+    check(ui.routesMine and ui.routesMine:IsOn(), "a switch on the Routes tab")
+    local rowH, rowO
+    for _, r in ipairs(ui.routeRows) do
+        if r.route == herb then rowH = r elseif r.route == ore then rowO = r end
+    end
+    check(rowH.info:GetText():find("not this character's profession", 1, true) and rowH.show:IsOn()
+        and rowH.show:GetAlpha() < 1, "the row says it's hidden here, Show still on but faded")
+    check(not rowO.info:GetText():find("profession", 1, true) and rowO.show:GetAlpha() == 1, "the ore row as it was")
+    -- favourites: another profession's favourite changes nothing; yours leaves the herb route's switch alone
+    herb.favourite = true
+    GP.pickedZone = nil
+    FireEvent("ZONE_CHANGED_NEW_AREA")
+    check(ore.shown and both.shown and fish.shown and herb.shown, "the herb favourite does nothing on a miner")
+    GP:SetFavourite(ore, true)
+    check(ore.shown and not both.shown and not fish.shown and herb.shown,
+        "the ore favourite: the zone's other routes off, but not the herb route the miner can't see")
+    both.shown, fish.shown, ore.favourite = true, true, nil
+    -- switched off: every route again
+    Click(ui.routesMine)
+    check(GP.db.routesMine == false and GP:Showing(herb), "switched off: the herb route shows")
+    check(Lines() == w0, "with its lines")
+    Click(ui.routesMine)
+    check(GP.db.routesMine == true and not GP:Showing(herb))
+    -- both professions: everything; Herbalism only: the ore route hides
+    profs = { 182, 186 }
+    FireEvent("SKILL_LINES_CHANGED")
+    check(GP:Showing(herb) and GP:Showing(ore) and Lines() == w0, "both professions: every route")
+    profs = { 182, 393 }
+    FireEvent("SKILL_LINES_CHANGED")
+    check(GP:Showing(herb) and not GP:Showing(ore) and GP:Showing(both), "Herbalism only: the ore route hides")
+    -- professions not loaded at login yet: everything shows, then it hides once they are, without an event
+    GP.gatherKinds = nil
+    local wasP, wasI = GetProfessions, GetProfessionInfo
+    GetProfessions, GetProfessionInfo = nil, nil
+    check(GP:Showing(ore), "can't tell yet: shows")
+    GP:Changed()
+    check(#Shown(GP.mm.pool) == m0, "every route on the minimap")
+    GetProfessions, GetProfessionInfo = wasP, wasI
+    FAKE_CLOCK = FAKE_CLOCK + GP.GATHER_RETRY
+    GP:DrawMinimap()
+    check(not GP:Showing(ore) and #Shown(GP.mm.pool) < m0, "found later: hidden, and the minimap redraws on its own")
+    GetProfessions, GetProfessionInfo = nil, nil
+    GP.gatherKinds = nil
+    GP.db.routes, VIEW_RADIUS = keep, wasRadius
+    PLAYER.x, PLAYER.y, PLAYER.map = px, py, pm
+    if wasMap then WorldMapFrame:SetMapID(wasMap) end
+    GP:Changed()
 end
 
 STEP("saved routes come back, and junk is dropped")
